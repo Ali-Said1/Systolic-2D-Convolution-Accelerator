@@ -57,7 +57,27 @@ module pixel_serializer (
   wire [4:0] k_minus_1  = cfg_k - 5'd1;
   wire [2:0] g_minus_1  = num_groups - 3'd1;
   wire [4:0] t_krow_m1  = {num_groups, 2'b00} - 5'd1;
-  wire [8:0] k_sq       = {4'd0, cfg_k} * {4'd0, cfg_k};
+
+  reg [5:0] ker_last_w;
+  always @(*) begin
+    case (cfg_k)
+      5'd2:    ker_last_w = 6'd0;
+      5'd3:    ker_last_w = 6'd2;
+      5'd4:    ker_last_w = 6'd3;
+      5'd5:    ker_last_w = 6'd6;
+      5'd6:    ker_last_w = 6'd8;
+      5'd7:    ker_last_w = 6'd12;
+      5'd8:    ker_last_w = 6'd15;
+      5'd9:    ker_last_w = 6'd20;
+      5'd10:   ker_last_w = 6'd24;
+      5'd11:   ker_last_w = 6'd30;
+      5'd12:   ker_last_w = 6'd35;
+      5'd13:   ker_last_w = 6'd42;
+      5'd14:   ker_last_w = 6'd48;
+      5'd15:   ker_last_w = 6'd56;
+      default: ker_last_w = 6'd63;
+    endcase
+  end
 
   wire       is_last_group = (k_i == k_minus_1) && (g == g_minus_1);
 
@@ -96,9 +116,8 @@ module pixel_serializer (
 
   // Kernel Port 1: prime word 0 on (k_i=0, g=0, beat=2), prefetch on every 4th active weight
   wire       ker_prime_word0   = fetching && (k_i == 5'd0) && (g == 3'd0) && (beat == 2'd2);
-  wire [8:0] w_idx_next        = {1'b0, w_idx} + 9'd1;
   wire       ker_prefetch_next = w_active && (w_kcyc < cfg_k) &&
-                                 (w_idx[1:0] == 2'd3) && (w_idx_next < k_sq);
+                                 (w_idx[1:0] == 2'd3) && (w_idx[7:2] < ker_last_w);
 
   assign ker_rd_en   = ker_prime_word0 || ker_prefetch_next;
   assign ker_rd_addr = ker_prime_word0 ? 8'd0 : ({2'b00, w_idx[7:2]} + 8'd1);
