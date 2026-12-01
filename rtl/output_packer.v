@@ -8,11 +8,11 @@
 //   * runs the valid/ready handshake of the output stream,
 //   * pulses done for exactly one cycle, at (last word transferred) + 1.
 //
-// It also generates global_stall = out_valid && !out_ready. The top level uses
-// en = ~global_stall to freeze serializer, weight chain, PE array, drain and rescalers,
-// so while global_stall = 1 the pixel beat on the px* inputs is held by the upstream
-// logic and is simply ignored here. It is consumed on the first cycle with
-// global_stall = 0.
+// It also generates global_stall = (out_valid & ~out_ready) | flush_pending.
+// The top level uses en = ~global_stall to freeze serializer, weight chain, PE
+// array, drain and rescalers, so while global_stall = 1 the pixel beat on the
+// px* inputs is held by upstream logic (including across a 5-byte px_last flush
+// cycle) and consumed only when !out_blocked && !flush_pending.
 //
 // Input contract (one "beat" per cycle):
 //   pxN_valid   : beat slot N carries a pixel position (from the rescaler pipeline)
@@ -49,7 +49,7 @@ module output_packer (
   output reg [31:0] out_data,     // Output word, first pixel in bits 7:0
   output reg        out_valid,    // Output word is valid (held until transferred)
   output reg        done,         // One-cycle pulse after the last word was transferred
-  output            global_stall  // Freeze the whole pipeline
+  output            global_stall  // Freeze the whole upstream pipeline
 );
 
   // ------------------------------------------------------------------
@@ -62,7 +62,8 @@ module output_packer (
   reg        out_last;       // the word in out_data is the final word of the job
   reg        flush_pending;  // one more zero-padded word must follow the current one
 
-  assign global_stall = out_valid & ~out_ready;
+  wire out_blocked    = out_valid & ~out_ready;
+  assign global_stall = out_blocked | flush_pending;
 
   // ------------------------------------------------------------------
   // Combinational: merge the new pixels behind the residual bytes
@@ -75,11 +76,19 @@ module output_packer (
   wire [7:0] new_b0 = keep0 ? px0_in : (keep1 ? px1_in : 8'd0);
   wire [7:0] new_b1 = (keep0 & keep1) ? px1_in : 8'd0;
 
-  // Residual bytes followed by the new bytes (up to 3 + 2 = 5 bytes).
-  wire [39:0] merged = {16'd0, res} | ({24'd0, new_b1, new_b0} << {cnt, 3'b000});
-  wire [2:0]  total  = {1'b0, cnt} + {1'b0, n_new};   // 0..5 bytes in merged
-  wire        full   = total[2];                      // >= 4 bytes: one word is complete
+  // Explicit 4-way byte concatenation avoids a general variable shifter + OR layer.
+  reg [39:0] merged;
+  always @(*) begin
+    case (cnt)
+      2'd0:    merged = {24'd0, new_b1, new_b0};
+      2'd1:    merged = {16'd0, new_b1, new_b0, res[7:0]};
+      2'd2:    merged = {8'd0,  new_b1, new_b0, res[15:0]};
+      default: merged = {       new_b1, new_b0, res};
+    endcase
+  end
 
+  wire [2:0]  total    = {1'b0, cnt} + {1'b0, n_new}; // 0..5 bytes in merged
+  wire        full     = total[2];                    // >= 4 bytes: one word is complete
   wire [31:0] word_out = merged[31:0];                // first 4 bytes (zero-padded if total < 4)
 
   // ------------------------------------------------------------------
@@ -97,15 +106,16 @@ module output_packer (
     end else begin
       // done: the final word is transferred on this edge -> pulse in the next cycle.
       // (Registered every cycle, so it is always exactly one cycle long.)
-      done <= out_valid & ~global_stall & out_last;
+      done <= out_valid & out_ready & out_last;
 
-      if (!global_stall) begin
+      if (!out_blocked) begin
         // The word in out_data (if any) is transferred on this edge, or none was offered.
         out_valid <= 1'b0;
         out_last  <= 1'b0;
 
         if (flush_pending) begin
           // Second word of a job that ended with 5 bytes: the single leftover byte, padded.
+          // global_stall=1 held upstream steady so the next beat will not be dropped.
           out_data      <= {8'd0, res};
           out_valid     <= 1'b1;
           out_last      <= 1'b1;
@@ -113,9 +123,11 @@ module output_packer (
           res           <= 24'd0;
           cnt           <= 2'd0;
         end else begin
-          // Default: keep the unfinished word (or the remainder after a completed word).
-          res <= full ? {16'd0, merged[39:32]} : merged[23:0];
-          cnt <= full ? {1'b0, total[0]}       : total[1:0];
+          // Default: keep the unfinished word (or remainder); skip clock-enabling FFs on idle beats.
+          if (full || (n_new != 2'd0)) begin
+            res <= full ? {16'd0, merged[39:32]} : merged[23:0];
+            cnt <= full ? {1'b0, total[0]}       : total[1:0];
+          end
 
           if (full) begin
             out_data  <= word_out;

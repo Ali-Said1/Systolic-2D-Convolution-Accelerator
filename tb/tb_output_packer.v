@@ -176,7 +176,8 @@ module tb_output_packer;
       end
       if (dut.flush_pending) begin
         cov_flush = cov_flush + 1;
-        if (global_stall) cov_flush_stall = cov_flush_stall + 1;
+        if (global_stall !== 1'b1) err("flush_pending must assert global_stall");
+        if (out_valid && !out_ready) cov_flush_stall = cov_flush_stall + 1;
       end
       // held word must not change
       if (held && (out_valid !== 1'b1 || out_data !== held_data))
@@ -272,6 +273,39 @@ module tb_output_packer;
       cv = oi % 2; sm = (oi / 2) % 5;
       build_rand_job(1 + rnd(40), 20 + rnd(81), cv);   // 1..40 beats, 20..100% kept
       run_built(sm, -1, cv, -1);                      // O = -1 marks a random stream in messages
+      njobs = njobs + 1;
+    end
+    // targeted check: 5-byte px_last (flush_pending=1) immediately followed by Job 2 beat (0 bubbles)
+    begin : blk_flush_b2b
+      integer fb_guard, first_done_cyc;
+      stall_mode = 0; st_left = 0; out_ready = 1'b1;
+      errors = 0; wc = 0; last_cycle = -1; e_cycle = -1; done_cycle = -1; ndone = 0;
+      nb = 5; nw = 2;
+      // Job 1 (5 bytes = 0x11,0x22,0x33,0x44,0x55): beats 0,1,2 -> flush_pending on beat 2
+      b_v0[0]=1; b_ok0[0]=1; b_p0[0]=8'h11; b_v1[0]=0; b_ok1[0]=0; b_p1[0]=8'h00; b_last[0]=0;
+      b_v0[1]=1; b_ok0[1]=1; b_p0[1]=8'h22; b_v1[1]=1; b_ok1[1]=1; b_p1[1]=8'h33; b_last[1]=0;
+      b_v0[2]=1; b_ok0[2]=1; b_p0[2]=8'h44; b_v1[2]=1; b_ok1[2]=1; b_p1[2]=8'h55; b_last[2]=1;
+      // Job 2 (4 bytes = 0x66,0x77,0x88,0x99): starts immediately at beat 3 (held by flush_pending stall)
+      b_v0[3]=1; b_ok0[3]=1; b_p0[3]=8'h66; b_v1[3]=1; b_ok1[3]=1; b_p1[3]=8'h77; b_last[3]=0;
+      b_v0[4]=1; b_ok0[4]=1; b_p0[4]=8'h88; b_v1[4]=1; b_ok1[4]=1; b_p1[4]=8'h99; b_last[4]=1;
+      exp_w[0] = 32'h44332211;
+      exp_w[1] = 32'h00000055;
+      exp_w[2] = 32'h99887766;
+
+      @(negedge clk);
+      bi = 0; active = 1'b1;
+      fb_guard = 0;
+      while (ndone == 0 && fb_guard < 50) begin @(posedge clk); fb_guard = fb_guard + 1; end
+      if (ndone != 1) err("flush_b2b: missing Job 1 done");
+      first_done_cyc = done_cycle;
+      nw = 3; // Now expect Job 2's word before Job 2 done
+      while (ndone < 2 && fb_guard < 50) begin @(posedge clk); fb_guard = fb_guard + 1; end
+      if (ndone != 2 || wc != 3) err("flush_b2b: Job 2 dropped beat or wrong word count");
+      if (done_cycle != last_cycle + 1) err("flush_b2b: Job 2 done timing wrong");
+      repeat (4) @(posedge clk);
+      active = 1'b0;
+      repeat (2) @(posedge clk);
+      if (errors != 0) total_errors = total_errors + errors;
       njobs = njobs + 1;
     end
     $display("-----------------------------------------------------------");
