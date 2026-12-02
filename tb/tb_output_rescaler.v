@@ -98,18 +98,19 @@ module tb_output_rescaler;
         g_v_s2  = g_v_s1;
         g_l_s2  = g_l_s1;
         g_c_s2  = g_c_s1;
-        if (g_v_s1) g_px_s2 = g_px_s1;
+        if (g_v_s1 && g_c_s1) g_px_s2 = g_px_s1;
 
         g_v_s1  = valid_in;
         g_l_s1  = last_in;
         g_c_s1  = col_valid_in;
-        if (valid_in) g_px_s1 = gold_rescale(acc_in, cfg_m, cfg_s);
+        if (valid_in && col_valid_in) g_px_s1 = gold_rescale(acc_in, cfg_m, cfg_s);
       end
 
-      if (valid_out     !== g_v_s2 ||
+      if ((^px_out === 1'bx) ||
+          valid_out     !== g_v_s2 ||
           last_out      !== g_l_s2 ||
           col_valid_out !== g_c_s2 ||
-          (g_v_s2 && (px_out !== g_px_s2))) begin
+          ((g_v_s2 && g_c_s2) && (px_out !== g_px_s2))) begin
         $display("[FAIL] %0s @%0t: got v=%b l=%b c=%b px=%0d | exp v=%b l=%b c=%b px=%0d (acc=%0d M=%0d s=%0d)",
                  label, $time, valid_out, last_out, col_valid_out, px_out,
                  g_v_s2, g_l_s2, g_c_s2, g_px_s2, acc_in, cfg_m, cfg_s);
@@ -178,8 +179,11 @@ module tb_output_rescaler;
     push_directed(24'd1023,     8'd1,   5'd2,  1'b0, 1'b1, "just_under_256");   // 255.75 -> 255
     push_directed(24'd511,      8'd1,   5'd10, 1'b1, 1'b0, "just_under_0p5");   // 511/1024 -> 0, oob=0, last=1
 
+    // OOB GLS X-propagation block check (valid_in=1, col_valid_in=0, acc_in=X, last_in=1)
+    push_directed(24'hXX_XXXX, 8'd77,  5'd9,  1'b1, 1'b0, "oob_x_block");
+
     // Drain pipeline
-    valid_in = 1'b0; last_in = 1'b0; col_valid_in = 1'b0;
+    valid_in = 1'b0; last_in = 1'b0; col_valid_in = 1'b0; acc_in = 24'd0;
     step_and_check("drain_0");
     step_and_check("drain_1");
 
@@ -234,3 +238,4 @@ module tb_output_rescaler;
   end
 
 endmodule
+

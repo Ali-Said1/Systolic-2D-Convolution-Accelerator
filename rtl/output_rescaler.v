@@ -40,16 +40,16 @@ module output_rescaler (
   reg        last_s1;
   reg        col_valid_s1;
 
-  wire [23:0] mul_acc = valid_in ? acc_in : 24'd0;
-  wire [7:0]  mul_m   = valid_in ? cfg_m  : 8'd0;
-  wire [31:0] prod_d  = mul_acc * mul_m;
+  wire        active_in = valid_in & col_valid_in;
+  wire [23:0] mul_acc   = active_in ? acc_in : 24'd0;
+  wire [7:0]  mul_m     = active_in ? cfg_m  : 8'd0;
+  wire [31:0] prod_d    = mul_acc * mul_m;
 
   // ------------------------------------------------------------------
   // Stage 2: 33-bit round-half-up, shift by s_s1, saturate to 255
   // ------------------------------------------------------------------
   wire [32:0] round_bias = (s_s1 == 5'd0) ? 33'd0 : (33'd1 << (s_s1 - 5'd1));
-  wire [32:0] rounded    = (s_s1 == 5'd0) ? {1'b0, prod_q}
-                                          : ({1'b0, prod_q} + round_bias);
+  wire [32:0] rounded    = {1'b0, prod_q} + round_bias;
   wire [32:0] shifted    = rounded >> s_s1;
   wire [7:0]  px_sat     = (|shifted[32:8]) ? 8'd255 : shifted[7:0];
 
@@ -79,7 +79,7 @@ module output_rescaler (
       valid_s1     <= valid_in;
       last_s1      <= last_in;
       col_valid_s1 <= col_valid_in;
-      if (valid_in) begin
+      if (active_in) begin
         prod_q <= prod_d;
         s_s1   <= cfg_s;
       end
@@ -88,10 +88,11 @@ module output_rescaler (
       valid_out     <= valid_s1;
       last_out      <= last_s1;
       col_valid_out <= col_valid_s1;
-      if (valid_s1) begin
+      if (valid_s1 && col_valid_s1) begin
         px_out <= px_sat;
       end
     end
   end
 
 endmodule
+
