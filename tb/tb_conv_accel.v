@@ -18,7 +18,6 @@ module tb_conv_accel;
   localparam JOBSPAN  = 1024;                 // output words kept per job
   localparam WATCHDOG = 1000000;              // cycles without any activity -> test stops
   localparam MAXERR   = 20;                   // error lines written per test
-  localparam MAXSTOP  = 1000;                 // interface errors -> test stops
 
   // ---------------- signals ----------------
   reg         clk = 1'b0, rst_n = 1'b0;
@@ -263,10 +262,8 @@ module tb_conv_accel;
   // ---------------- end of the test ----------------
   initial begin
     wait (njobs > 0 && rst_n);
-    while (n_done < njobs && idle < WATCHDOG && nerr < MAXSTOP) @(posedge clk);
-    if (nerr >= MAXSTOP)
-      $fdisplay(fo, "error cycle %0d: stopped after %0d interface errors", cycle, MAXSTOP);
-    else if (n_done < njobs) tb_error("timeout: no activity for 1000000 cycles");
+    while (n_done < njobs && idle < WATCHDOG) @(posedge clk);
+    if (n_done < njobs) tb_error("timeout: no activity for 1000000 cycles");
     else repeat (50) @(posedge clk);          // extra words or done pulses are still caught
     for (j = 0; j < njobs; j = j + 1) begin
       $fdisplay(fo, "job %0d cycles %0d words %0d", j,
