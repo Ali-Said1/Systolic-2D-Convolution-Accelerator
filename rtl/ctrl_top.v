@@ -7,15 +7,15 @@
 //   2. Compute/Fetch Sequencer: tracks rows_written from input_aligner, launches
 //      row-tiles 0..O-1 onto pixel_serializer as soon as rows_written >= row0 + K,
 //      and maintains active_row0 (row0_cur) for the 32-row circular buffer guard.
-//   3. Drain & Hazard Guard: computes T_krow = 4*ceil((K+7)/4) and cyc_to_next_lm
-//      = 3 + (K-1)*T_krow + (K-1); tracks drain_rem_cyc (54 en-cycles from w_last_mac)
-//      so K >= 5 achieves 0-bubble overlap while K = 2, 3, 4 wait safely without
-//      overwriting PE drain_reg.
+//   3. Drain & Hazard Guard: uses a 4-entry 6-bit K-threshold LUT (`16, 29, 42, 55`)
+//      and tracks `drain_rem_cyc` (50 en-cycles from w_last_mac, exact point where Row-7
+//      beat 28 clears PE(0,0) before Tile n+1's last_mac) so K >= 5 achieves 0-bubble
+//      overlap while K = 2, 3, 4 wait the minimum safe cycles without collision.
 //   4. Row-0 Drain Sequencer: triggered by tile_drain_ready (gated by en), steps
-//      drain_row (0..7) and drain_pair_sel (0..3), pulses shift_up on pair 3, masks
-//      OOB columns (col < O), and raises res_last_in on the exact final in-range beat.
+//      5-bit drain_beat (0..31), pulses shift_up only on rows 0..6 (7 shifts/row),
+//      masks OOB columns (col <= cfg_o_m1), and raises res_last_in on the final valid beat.
 //
-// Verilog-2005 compliant. Total flip-flops: 80.
+// Verilog-2005 compliant. Total flip-flops: 58.
 
 `timescale 1ns/1ps
 
@@ -41,7 +41,6 @@ module ctrl_top (
   output wire       job_clear,
 
   // Latched configuration for downstream blocks
-  output reg  [6:0] cfg_n_q,
   output reg  [4:0] cfg_k_q,
   output reg  [7:0] cfg_m_q,
   output reg  [4:0] cfg_s_q,
@@ -60,7 +59,7 @@ module ctrl_top (
   // systolic_array drain interface
   input  wire       tile_drain_ready,
   output wire       shift_up,
-  output reg  [1:0] drain_pair_sel,
+  output wire [1:0] drain_pair_sel,
 
   // output_rescaler (x2) control interface
   output wire       res_valid_in,
@@ -75,33 +74,35 @@ module ctrl_top (
 
   reg [1:0] state;
 
-  // Latched output geometry: O = N - K + 1 in [1..63]
-  reg [5:0] cfg_o_q;
+  // Latched output geometry: O - 1 = N - K in [0..62]
   reg [5:0] cfg_o_m1;
-  reg [8:0] cyc_to_next_lm; // 3 + (K-1)*T_krow + (K-1) in [16..378]
 
   // Fetch sequencer state
   reg [5:0] next_fetch_row0;
   reg [5:0] active_row0;
   reg       fetch_done;
 
-  // Shadow drain hazard countdown (54 en-cycles from w_last_mac)
+  // Shadow drain hazard countdown (50 en-cycles from w_last_mac)
   reg [5:0] drain_rem_cyc;
 
-  // Row-0 drain sequencer state
+  // Row-0 drain sequencer state: drain_beat = {drain_row[2:0], drain_pair_sel[1:0]}
   reg       drain_active;
   reg [5:0] drain_row_idx;
-  reg [2:0] drain_row;
+  reg [4:0] drain_beat;
 
-  // Combinational geometry for next job on job_start
-  wire [6:0] init_o_full    = cfg_image_size - {2'b00, cfg_kernel_size} + 7'd1;
-  wire [5:0] init_o         = init_o_full[5:0];
-  wire [5:0] init_k_p10     = {1'b0, cfg_kernel_size} + 6'd10;
-  wire [2:0] init_g         = init_k_p10[4:2];              // ceil((K+7)/4) in [3..6]
-  wire [4:0] init_t_krow    = {init_g, 2'b00};              // 4*ceil((K+7)/4) in [12..24]
-  wire [4:0] init_k_m1      = cfg_kernel_size - 5'd1;
-  wire [8:0] init_km1_tkrow = {4'd0, init_k_m1} * {4'd0, init_t_krow};
-  wire [8:0] init_cyc_lm    = init_km1_tkrow + {4'd0, init_k_m1} + 9'd3;
+  wire [6:0] init_o_m1_full = cfg_image_size - {2'b00, cfg_kernel_size};
+  wire [5:0] init_o_m1      = init_o_m1_full[5:0];
+
+  // 4-entry 6-bit hazard threshold LUT (3 + (K-1)*T_krow + (K-1); >=5 always > 50)
+  reg [5:0] cyc_thresh;
+  always @(*) begin
+    case (cfg_k_q)
+      5'd2:    cyc_thresh = 6'd16;
+      5'd3:    cyc_thresh = 6'd29;
+      5'd4:    cyc_thresh = 6'd42;
+      default: cyc_thresh = 6'd55;
+    endcase
+  end
 
   // Top-level handshakes & global enables
   assign ready     = (state == ST_IDLE);
@@ -112,7 +113,7 @@ module ctrl_top (
   // Fetch & circular guard
   wire [6:0] needed_rows    = {1'b0, next_fetch_row0} + {2'b00, cfg_k_q};
   wire       rows_available = (rows_written >= needed_rows);
-  wire       drain_safe     = ({3'd0, drain_rem_cyc} < cyc_to_next_lm);
+  wire       drain_safe     = (drain_rem_cyc < cyc_thresh);
 
   assign tile_start = (state == ST_RUN) && !fetch_done && tile_ready &&
                       rows_available && drain_safe;
@@ -120,29 +121,28 @@ module ctrl_top (
   assign row0_cur   = active_row0;
 
   // Drain outputs to systolic_array & output_rescaler
-  wire [5:0] cur_col_a    = {drain_row, drain_pair_sel[1], drain_pair_sel[0], 1'b0};
-  wire [5:0] cur_col_b    = {drain_row, drain_pair_sel[1], drain_pair_sel[0], 1'b1};
-  wire [4:0] cur_beat_idx = {drain_row, drain_pair_sel};
+  wire [5:0] cur_col_a    = {drain_beat, 1'b0};
+  wire [5:0] cur_col_b    = {drain_beat, 1'b1};
   wire       is_last_row  = (drain_row_idx == cfg_o_m1);
-  wire       is_last_beat = is_last_row && (cur_beat_idx == cfg_o_m1[5:1]);
-  wire       is_drain_end = is_last_beat || (cur_beat_idx == 5'd31);
+  wire       is_last_beat = is_last_row && (drain_beat == cfg_o_m1[5:1]);
+  wire       is_drain_end = is_last_beat || (drain_beat == 5'd31);
 
-  assign shift_up        = drain_active && (drain_pair_sel == 2'd3) && !is_last_beat;
+  assign drain_pair_sel  = drain_beat[1:0];
+  // 7 shifts per 8-row tile: rows 0..6 shift next row up; Row 7 needs no upward shift.
+  assign shift_up        = drain_active && (drain_beat[1:0] == 2'd3) &&
+                           (drain_beat[4:2] != 3'd7) && !is_last_beat;
   assign res_valid_in    = drain_active;
   assign res_last_in     = drain_active && is_last_beat;
-  assign res_col_valid_a = (cur_col_a < cfg_o_q);
-  assign res_col_valid_b = (cur_col_b < cfg_o_q);
+  assign res_col_valid_a = (cur_col_a <= cfg_o_m1);
+  assign res_col_valid_b = (cur_col_b <= cfg_o_m1);
 
   always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       state           <= ST_RESET;
-      cfg_n_q         <= 7'd0;
       cfg_k_q         <= 5'd0;
       cfg_m_q         <= 8'd0;
       cfg_s_q         <= 5'd0;
-      cfg_o_q         <= 6'd0;
       cfg_o_m1        <= 6'd0;
-      cyc_to_next_lm  <= 9'd0;
       next_fetch_row0 <= 6'd0;
       active_row0     <= 6'd0;
       fetch_done      <= 1'b0;
@@ -150,8 +150,7 @@ module ctrl_top (
       drain_rem_cyc   <= 6'd0;
       drain_active    <= 1'b0;
       drain_row_idx   <= 6'd0;
-      drain_row       <= 3'd0;
-      drain_pair_sel  <= 2'd0;
+      drain_beat      <= 5'd0;
     end else begin
       case (state)
         ST_RESET: begin
@@ -161,13 +160,10 @@ module ctrl_top (
         ST_IDLE: begin
           if (start) begin
             state           <= ST_RUN;
-            cfg_n_q         <= cfg_image_size;
             cfg_k_q         <= cfg_kernel_size;
             cfg_m_q         <= cfg_scale;
             cfg_s_q         <= cfg_shift;
-            cfg_o_q         <= init_o;
-            cfg_o_m1        <= init_o - 6'd1;
-            cyc_to_next_lm  <= init_cyc_lm;
+            cfg_o_m1        <= init_o_m1;
             next_fetch_row0 <= 6'd0;
             active_row0     <= 6'd0;
             fetch_done      <= 1'b0;
@@ -175,8 +171,7 @@ module ctrl_top (
             drain_rem_cyc   <= 6'd0;
             drain_active    <= 1'b0;
             drain_row_idx   <= 6'd0;
-            drain_row       <= 3'd0;
-            drain_pair_sel  <= 2'd0;
+            drain_beat      <= 5'd0;
           end
         end
 
@@ -198,9 +193,9 @@ module ctrl_top (
               end
             end
 
-            // 2. Shadow drain_reg hazard countdown (54 en-cycles from w_last_mac)
+            // 2. Shadow drain_reg hazard countdown (50 en-cycles from w_last_mac)
             if (w_last_mac) begin
-              drain_rem_cyc <= 6'd54;
+              drain_rem_cyc <= 6'd50;
             end else if (drain_rem_cyc != 6'd0) begin
               drain_rem_cyc <= drain_rem_cyc - 6'd1;
             end
@@ -208,20 +203,15 @@ module ctrl_top (
             // 3. Row-0 upward drain sequencer
             if (drain_active) begin
               if (is_drain_end) begin
-                drain_active   <= 1'b0;
-                drain_row      <= 3'd0;
-                drain_pair_sel <= 2'd0;
-                drain_row_idx  <= drain_row_idx + 6'd1;
-              end else if (drain_pair_sel == 2'd3) begin
-                drain_pair_sel <= 2'd0;
-                drain_row      <= drain_row + 3'd1;
+                drain_active  <= 1'b0;
+                drain_beat    <= 5'd0;
+                drain_row_idx <= drain_row_idx + 6'd1;
               end else begin
-                drain_pair_sel <= drain_pair_sel + 2'd1;
+                drain_beat <= drain_beat + 5'd1;
               end
             end else if (tile_drain_ready) begin
-              drain_active   <= 1'b1;
-              drain_row      <= 3'd0;
-              drain_pair_sel <= 2'd0;
+              drain_active <= 1'b1;
+              drain_beat   <= 5'd0;
             end
           end
         end
