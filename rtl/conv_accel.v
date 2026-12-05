@@ -1,9 +1,17 @@
-// conv_accel.v - top module of the convolution accelerator (Course Project)
+// conv_accel.v - Top Module of the 2D Convolution Systolic Accelerator (CMPG307)
 //
-// Interface stub: the port list below is fixed and is checked automatically.
-// Port names, directions and widths must not change. The body is written by the team.
+// Purely structural top-level wiring the 8 submodules together:
+//   - ctrl_top         : Job FSM, Tile Launcher, and Shadow-Drain Sequencer
+//   - input_aligner    : Kernel/Image router & 3-byte residual row-aligner
+//   - sram_subsystem   : 3x 1KB Sky130 OpenRAM macros + Port-1 dout1 skids
+//   - pixel_serializer : 4-beat staggered 32B pixel serializer + weight unpacker
+//   - systolic_array   : 8x8 Output-Stationary PE grid + 14-stage weight skew
+//   - output_rescaler  : Dual 2-stage 33-bit round-half-up rescalers (2 px/cyc)
+//   - output_packer    : Continuous OOB-masked 0/1/2-px packer + global_stall
 //
-// Port meanings: see the Specification in the project handout.
+// Port list is fixed per the project Specification. Verilog-2005 compliant.
+
+`timescale 1ns/1ps
 
 module conv_accel (
   input         clk,              // clock, rising edge
@@ -27,4 +35,270 @@ module conv_accel (
   input         out_ready
 );
 
+  // --------------------------------------------------------------------------
+  // Global pipeline stall / enable & job control signals
+  // --------------------------------------------------------------------------
+  wire        global_stall;
+  wire        en;
+  wire        job_start;
+  wire        job_clear;
+
+  wire [4:0]  cfg_k_r;
+  wire [7:0]  cfg_m_r;
+  wire [4:0]  cfg_s_r;
+
+  // Input aligner <-> SRAM / ctrl_top
+  wire [6:0]  rows_written;
+  wire [5:0]  row0_cur;
+  wire        compute_active;
+
+  wire        ker_wr_en;
+  wire [7:0]  ker_wr_addr;
+  wire [31:0] ker_wr_data;
+  wire [3:0]  ker_wr_wmask;
+
+  wire        img_wr_en;
+  wire        img_wr_bank;
+  wire [7:0]  img_wr_addr;
+  wire [31:0] img_wr_data;
+  wire [3:0]  img_wr_wmask;
+
+  // SRAM <-> pixel_serializer
+  wire        img_rd_en_b0;
+  wire [7:0]  img_rd_addr_b0;
+  wire        img_rd_en_b1;
+  wire [7:0]  img_rd_addr_b1;
+  wire [31:0] img_dout_b0;
+  wire [31:0] img_dout_b1;
+  wire        ker_rd_en;
+  wire [7:0]  ker_rd_addr;
+  wire [31:0] ker_dout;
+
+  // pixel_serializer <-> ctrl_top / systolic_array
+  wire        tile_start;
+  wire [5:0]  tile_row0;
+  wire        tile_ready;
+  wire [63:0] px_bus;
+  wire [7:0]  w_byte;
+  wire        w_valid;
+  wire        w_last_mac;
+
+  // systolic_array <-> ctrl_top / dual output_rescalers
+  wire        shift_up;
+  wire [1:0]  drain_pair_sel;
+  wire [23:0] drain_pair_a;
+  wire [23:0] drain_pair_b;
+  wire        tile_drain_ready;
+
+  // ctrl_top -> dual output_rescalers -> output_packer
+  wire        drain_valid;
+  wire        col_valid_a;
+  wire        col_valid_b;
+  wire        drain_last;
+
+  wire        px0_valid;
+  wire [7:0]  px0_data;
+  wire        px0_oob_ok;
+  wire        px_last;
+
+  wire        px1_valid;
+  wire [7:0]  px1_data;
+  wire        px1_oob_ok;
+
+  // --------------------------------------------------------------------------
+  // 1. Top-Level Controller
+  // --------------------------------------------------------------------------
+  ctrl_top u_ctrl_top (
+    .clk              (clk),
+    .rst_n            (rst_n),
+    .cfg_image_size   (cfg_image_size),
+    .cfg_kernel_size  (cfg_kernel_size),
+    .cfg_scale        (cfg_scale),
+    .cfg_shift        (cfg_shift),
+    .start            (start),
+    .ready            (ready),
+    .global_stall     (global_stall),
+    .done_in          (done),
+    .en               (en),
+    .job_start        (job_start),
+    .job_clear        (job_clear),
+    .cfg_k_q          (cfg_k_r),
+    .cfg_m_q          (cfg_m_r),
+    .cfg_s_q          (cfg_s_r),
+    .rows_written     (rows_written),
+    .row0_cur         (row0_cur),
+    .compute_active   (compute_active),
+    .tile_ready       (tile_ready),
+    .w_last_mac       (w_last_mac),
+    .tile_start       (tile_start),
+    .tile_row0        (tile_row0),
+    .tile_drain_ready (tile_drain_ready),
+    .shift_up         (shift_up),
+    .drain_pair_sel   (drain_pair_sel),
+    .res_valid_in     (drain_valid),
+    .res_last_in      (drain_last),
+    .res_col_valid_a  (col_valid_a),
+    .res_col_valid_b  (col_valid_b)
+  );
+
+  // --------------------------------------------------------------------------
+  // 2. Input Aligner (Port 0 Writer)
+  // --------------------------------------------------------------------------
+  input_aligner u_input_aligner (
+    .clk            (clk),
+    .rst_n          (rst_n),
+    .job_start      (job_start),
+    .cfg_n          (cfg_image_size),
+    .cfg_k          (cfg_kernel_size),
+    .in_data        (in_data),
+    .in_valid       (in_valid),
+    .row0_cur       (row0_cur),
+    .compute_active (compute_active),
+    .in_ready       (in_ready),
+    .ker_wr_en      (ker_wr_en),
+    .ker_wr_addr    (ker_wr_addr),
+    .ker_wr_data    (ker_wr_data),
+    .ker_wr_wmask   (ker_wr_wmask),
+    .img_wr_en      (img_wr_en),
+    .img_wr_bank    (img_wr_bank),
+    .img_wr_addr    (img_wr_addr),
+    .img_wr_data    (img_wr_data),
+    .img_wr_wmask   (img_wr_wmask),
+    .rows_written   (rows_written),
+    .input_done     ()
+  );
+
+  // --------------------------------------------------------------------------
+  // 3. SRAM Subsystem (3x 1KB Sky130 OpenRAM Macros + Port-1 Skid Registers)
+  // --------------------------------------------------------------------------
+  sram_subsystem u_sram_subsystem (
+    .clk            (clk),
+    .rst_n          (rst_n),
+    .en             (en),
+    .job_clear      (job_clear),
+    .ker_wr_en      (ker_wr_en),
+    .ker_wr_addr    (ker_wr_addr),
+    .ker_wr_data    (ker_wr_data),
+    .ker_wr_wmask   (ker_wr_wmask),
+    .img_wr_en      (img_wr_en),
+    .img_wr_bank    (img_wr_bank),
+    .img_wr_addr    (img_wr_addr),
+    .img_wr_data    (img_wr_data),
+    .img_wr_wmask   (img_wr_wmask),
+    .img_rd_en_b0   (img_rd_en_b0),
+    .img_rd_addr_b0 (img_rd_addr_b0),
+    .img_rd_en_b1   (img_rd_en_b1),
+    .img_rd_addr_b1 (img_rd_addr_b1),
+    .img_dout_b0    (img_dout_b0),
+    .img_dout_b1    (img_dout_b1),
+    .ker_rd_en      (ker_rd_en),
+    .ker_rd_addr    (ker_rd_addr),
+    .ker_dout       (ker_dout)
+  );
+
+  // --------------------------------------------------------------------------
+  // 4. Pixel Serializer & Kernel Weight Unpacker (Port 1 Reader)
+  // --------------------------------------------------------------------------
+  pixel_serializer u_pixel_serializer (
+    .clk            (clk),
+    .rst_n          (rst_n),
+    .en             (en),
+    .job_clear      (job_clear),
+    .cfg_k          (cfg_k_r),
+    .tile_start     (tile_start),
+    .tile_row0      (tile_row0),
+    .tile_ready     (tile_ready),
+    .busy           (),
+    .img_rd_en_b0   (img_rd_en_b0),
+    .img_rd_addr_b0 (img_rd_addr_b0),
+    .img_rd_en_b1   (img_rd_en_b1),
+    .img_rd_addr_b1 (img_rd_addr_b1),
+    .img_dout_b0    (img_dout_b0),
+    .img_dout_b1    (img_dout_b1),
+    .ker_rd_en      (ker_rd_en),
+    .ker_rd_addr    (ker_rd_addr),
+    .ker_dout       (ker_dout),
+    .px_bus         (px_bus),
+    .w_byte         (w_byte),
+    .w_valid        (w_valid),
+    .w_last_mac     (w_last_mac)
+  );
+
+  // --------------------------------------------------------------------------
+  // 5. 8x8 Output-Stationary Systolic Array
+  // --------------------------------------------------------------------------
+  systolic_array u_systolic_array (
+    .clk              (clk),
+    .rst_n            (rst_n),
+    .en               (en),
+    .job_clear        (job_clear),
+    .px_bus           (px_bus),
+    .w_byte           (w_byte),
+    .w_valid          (w_valid),
+    .w_last_mac       (w_last_mac),
+    .shift_up         (shift_up),
+    .drain_pair_sel   (drain_pair_sel),
+    .drain_pair_a     (drain_pair_a),
+    .drain_pair_b     (drain_pair_b),
+    .tile_drain_ready (tile_drain_ready)
+  );
+
+  // --------------------------------------------------------------------------
+  // 6. Dual 2-Stage 33-Bit Output Rescalers (2 pixels/cycle)
+  // --------------------------------------------------------------------------
+  output_rescaler u_rescaler_a (
+    .clk           (clk),
+    .rst_n         (rst_n),
+    .en            (en),
+    .job_clear     (job_clear),
+    .valid_in      (drain_valid),
+    .acc_in        (drain_pair_a),
+    .cfg_m         (cfg_m_r),
+    .cfg_s         (cfg_s_r),
+    .last_in       (drain_last),
+    .col_valid_in  (col_valid_a),
+    .valid_out     (px0_valid),
+    .px_out        (px0_data),
+    .last_out      (px_last),
+    .col_valid_out (px0_oob_ok)
+  );
+
+  output_rescaler u_rescaler_b (
+    .clk           (clk),
+    .rst_n         (rst_n),
+    .en            (en),
+    .job_clear     (job_clear),
+    .valid_in      (drain_valid),
+    .acc_in        (drain_pair_b),
+    .cfg_m         (cfg_m_r),
+    .cfg_s         (cfg_s_r),
+    .last_in       (1'b0),
+    .col_valid_in  (col_valid_b),
+    .valid_out     (px1_valid),
+    .px_out        (px1_data),
+    .last_out      (),
+    .col_valid_out (px1_oob_ok)
+  );
+
+  // --------------------------------------------------------------------------
+  // 7. Continuous Output Packer (0/1/2 px/cyc + global_stall + done)
+  // --------------------------------------------------------------------------
+  output_packer u_output_packer (
+    .clk          (clk),
+    .rst_n        (rst_n),
+    .px0_valid    (px0_valid),
+    .px0_in       (px0_data),
+    .px0_oob_ok   (px0_oob_ok),
+    .px1_valid    (px1_valid),
+    .px1_in       (px1_data),
+    .px1_oob_ok   (px1_oob_ok),
+    .px_last      (px_last),
+    .out_ready    (out_ready),
+    .out_data     (out_data),
+    .out_valid    (out_valid),
+    .done         (done),
+    .global_stall (global_stall)
+  );
+
 endmodule
+
