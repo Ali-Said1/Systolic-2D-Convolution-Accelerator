@@ -149,9 +149,6 @@ module sram_subsystem (
       skid_vld_b0  <= 1'b0;
       skid_vld_b1  <= 1'b0;
       skid_vld_ker <= 1'b0;
-      skid_b0      <= 32'd0;
-      skid_b1      <= 32'd0;
-      skid_ker     <= 32'd0;
     end else if (job_clear) begin
       stall_d      <= 1'b0;
       rd_d1_b0     <= 1'b0;
@@ -160,9 +157,6 @@ module sram_subsystem (
       skid_vld_b0  <= 1'b0;
       skid_vld_b1  <= 1'b0;
       skid_vld_ker <= 1'b0;
-      skid_b0      <= 32'd0;
-      skid_b1      <= 32'd0;
-      skid_ker     <= 32'd0;
     end else begin
       stall_d <= ~en;
 
@@ -175,20 +169,20 @@ module sram_subsystem (
         skid_vld_b1  <= 1'b0;
         skid_vld_ker <= 1'b0;
       end else if (!stall_d) begin
-        // Rising edge of stall (0->1): latch returning dout1 only if read was active.
-        if (rd_d1_b0) begin
-          skid_vld_b0 <= 1'b1;
-          skid_b0     <= raw_dout1_b0;
-        end
-        if (rd_d1_b1) begin
-          skid_vld_b1 <= 1'b1;
-          skid_b1     <= raw_dout1_b1;
-        end
-        if (rd_d1_ker) begin
-          skid_vld_ker <= 1'b1;
-          skid_ker     <= raw_dout1_ker;
-        end
+        // Rising edge of stall (0->1): latch returning dout1 valid flags.
+        if (rd_d1_b0)  skid_vld_b0  <= 1'b1;
+        if (rd_d1_b1)  skid_vld_b1  <= 1'b1;
+        if (rd_d1_ker) skid_vld_ker <= 1'b1;
       end
+    end
+  end
+
+  // Pure datapath skid payloads (no async reset, no job_clear): always qualified by skid_vld_*
+  always @(posedge clk) begin
+    if (!en && !stall_d) begin
+      if (rd_d1_b0)  skid_b0  <= raw_dout1_b0;
+      if (rd_d1_b1)  skid_b1  <= raw_dout1_b1;
+      if (rd_d1_ker) skid_ker <= raw_dout1_ker;
     end
   end
 

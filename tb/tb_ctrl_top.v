@@ -129,12 +129,12 @@ module tb_ctrl_top;
       start = 1'b0;
       // Launch Tile 0
       @(posedge clk); #1;
-      // Trigger w_last_mac -> loads drain_rem_cyc = 50
+      // Trigger w_last_mac -> loads drain_rem_cyc = 45
       w_last_mac = 1'b1;
       @(posedge clk); #1;
       w_last_mac = 1'b0;
 
-      for (cyc_left = 50; cyc_left >= 0; cyc_left = cyc_left - 1) begin
+      for (cyc_left = 45; cyc_left >= 0; cyc_left = cyc_left - 1) begin
         if (cyc_left >= exp_thresh) begin
           check_bit(tile_start, 1'b0, label);
         end else if (cyc_left == exp_thresh - 1) begin
@@ -179,10 +179,11 @@ module tb_ctrl_top;
     rows_written    = 7'd0;
     #1;
     check_bit(job_start, 1'b1, "job_start_comb");
-    check_bit(job_clear, 1'b1, "job_clear_comb");
+    check_bit(job_clear, 1'b0, "job_clear_pre_clk");
 
     @(posedge clk); #1;
     start = 1'b0;
+    check_bit(job_clear, 1'b1, "job_clear_reg");
     check_bit(ready, 1'b0, "ready_low_in_run");
     if (cfg_k_q !== 5'd3 || cfg_m_q !== 8'd77 || cfg_s_q !== 5'd9) begin
       $display("[FAIL] latched cfg mismatch");
@@ -211,18 +212,19 @@ module tb_ctrl_top;
       err_cnt = err_cnt + 1;
     end
 
-    // Simulate w_last_mac of Tile 0: loads drain_rem_cyc = 50
+    // Simulate w_last_mac of Tile 0: loads drain_rem_cyc = 45
     // With K=3 (cyc_thresh = 29), tile_start MUST stay gated until drain_rem_cyc < 29
     rows_written = 7'd16;
     w_last_mac   = 1'b1;
     @(posedge clk); #1;
     w_last_mac = 1'b0;
+    check_bit(job_clear, 1'b0, "job_clear_deasserted");
     tile_ready = 1'b1;
     #1;
     check_bit(tile_start, 1'b0, "k3_hazard_blocks_early_tile1");
 
-    // Advance 21 cycles to tile_drain_ready
-    repeat (21) begin
+    // Advance 16 cycles to PE(3,7) tile_drain_ready
+    repeat (16) begin
       @(posedge clk); #1;
     end
     tile_drain_ready = 1'b1;
@@ -314,8 +316,8 @@ module tb_ctrl_top;
     // ------------------------------------------------------------------
     check_hazard_threshold(5'd2, 16, "k2_thresh_16");
     check_hazard_threshold(5'd4, 42, "k4_thresh_42");
-    check_hazard_threshold(5'd5, 51, "k5_immediate_0bubble");  // thresh 55 > 50 -> immediate at cyc_left=50
-    check_hazard_threshold(5'd16, 51, "k16_immediate_0bubble");
+    check_hazard_threshold(5'd5, 46, "k5_immediate_0bubble");  // thresh 55 > 45 -> immediate at cyc_left=45
+    check_hazard_threshold(5'd16, 46, "k16_immediate_0bubble");
 
     // ------------------------------------------------------------------
     // 4. O = 1 single-pixel edge case (N=16, K=16)

@@ -481,9 +481,9 @@ module tb_pixel_serializer;
       @(posedge clk);
       #1;
       if (busy !== 1'b0 || tile_ready !== 1'b1 || w_valid !== 1'b0 ||
-          w_last_mac !== 1'b0 || px_bus !== 64'd0) begin
-        $display("[FAIL] T6_job_clear: state not cleared (busy=%b ready=%b wv=%b wl=%b px=0x%016x)",
-                 busy, tile_ready, w_valid, w_last_mac, px_bus);
+          w_last_mac !== 1'b0) begin
+        $display("[FAIL] T6_job_clear: state not cleared (busy=%b ready=%b wv=%b wl=%b)",
+                 busy, tile_ready, w_valid, w_last_mac);
         err_cnt = err_cnt + 1;
       end
       @(negedge clk);

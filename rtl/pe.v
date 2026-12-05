@@ -4,7 +4,8 @@
 // (exact for worst-case K=16: 256 * 255 * 255 = 16,646,400 < 2^24 - 1).
 // Forwards pixels east, weights/tokens south (1 hop/cycle, no broadcast),
 // and snapshots acc into a 24-bit shadow drain_reg on last_mac_in for
-// shift-up draining out of Row 0. Total flip-flops per PE: 66.
+// shift-up draining out of Row 0. Total flip-flops per PE: 66
+// (26 control/acc FFs with !rst_n + job_clear; 40 datapath FFs without reset).
 
 `timescale 1ns/1ps
 
@@ -48,38 +49,38 @@ module pe (
   always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       acc          <= 24'd0;
-      drain_reg    <= 24'd0;
-      px_out       <= 8'd0;
-      w_out        <= 8'd0;
       valid_out    <= 1'b0;
       last_mac_out <= 1'b0;
     end else if (job_clear) begin
       acc          <= 24'd0;
-      drain_reg    <= 24'd0;
-      px_out       <= 8'd0;
-      w_out        <= 8'd0;
       valid_out    <= 1'b0;
       last_mac_out <= 1'b0;
     end else if (en) begin
-      // Systolic hop registers advance every enabled cycle so skewed data
+      // Systolic hop tokens advance every enabled cycle so skewed data
       // streams continue moving across columns/rows even on idle valid=0 beats.
-      px_out       <= px_in;
-      w_out        <= w_in;
       valid_out    <= valid_in;
       last_mac_out <= last_mac_in;
 
-      // On the final MAC of a tile, snapshot the completed sum into drain_reg
-      // and clear acc for the next output row without losing a cycle.
+      // On the final MAC of a tile, acc clears to 0 for the next output row.
+      if (valid_in && last_mac_in) begin
+        acc <= 24'd0;
+      end else if (valid_in) begin
+        acc <= mac_sum;
+      end
+    end
+  end
+
+  // Pure datapath registers (no async reset, no job_clear): consumers are
+  // always qualified by valid_out / last_mac_out or tile_drain_ready.
+  always @(posedge clk) begin
+    if (en) begin
+      px_out <= px_in;
+      w_out  <= w_in;
+
       if (valid_in && last_mac_in) begin
         drain_reg <= mac_sum;
-        acc       <= 24'd0;
-      end else begin
-        if (valid_in) begin
-          acc <= mac_sum;
-        end
-        if (shift_up) begin
-          drain_reg <= drain_in;
-        end
+      end else if (shift_up) begin
+        drain_reg <= drain_in;
       end
     end
   end

@@ -14,7 +14,7 @@
 //     wraps and EOF tail; 0 flush stalls when N % 4 == 0 (e.g. N=16, 64).
 //   - 32-row circular guard freezes in_ready=0 when rows_written - eff_row0 >= 31.
 //
-// Total flip-flops: 48 (24 residual data + 24 FSM/counter/config).
+// Total flip-flops: 58 (24 residual data + 34 FSM/counter/config).
 
 `timescale 1ns/1ps
 
@@ -215,26 +215,16 @@ module input_aligner (
   always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       state        <= ST_IDLE;
-      cfg_n_m1     <= 6'd0;
-      ker_last_w   <= 6'd0;
       ker_cnt      <= 6'd0;
       wr_word_col  <= 4'd0;
       rows_written <= 7'd0;
-      buf0         <= 8'd0;
-      buf1         <= 8'd0;
-      buf2         <= 8'd0;
       cnt          <= 2'd0;
       input_done   <= 1'b0;
     end else if (job_start) begin
       state        <= ST_KER;
-      cfg_n_m1     <= cfg_n_m1_in;
-      ker_last_w   <= ker_last_w_lut;
       ker_cnt      <= 6'd0;
       wr_word_col  <= 4'd0;
       rows_written <= 7'd0;
-      buf0         <= 8'd0;
-      buf1         <= 8'd0;
-      buf2         <= 8'd0;
       cnt          <= 2'd0;
       input_done   <= 1'b0;
     end else begin
@@ -261,16 +251,10 @@ module input_aligner (
                 cnt        <= 2'd0;
               end else begin
                 cnt <= next_cnt;
-                if (next_cnt >= 2'd1) buf0 <= next_buf0;
-                if (next_cnt >= 2'd2) buf1 <= next_buf1;
-                if (next_cnt == 2'd3) buf2 <= next_buf2;
               end
             end else begin
               wr_word_col <= wr_word_col + 4'd1;
               cnt         <= next_cnt;
-              if (next_cnt >= 2'd1) buf0 <= next_buf0;
-              if (next_cnt >= 2'd2) buf1 <= next_buf1;
-              if (next_cnt == 2'd3) buf2 <= next_buf2;
             end
           end
         end
@@ -279,6 +263,19 @@ module input_aligner (
           state <= ST_IDLE;
         end
       endcase
+    end
+  end
+
+  // Datapath residual & config FFs (no async reset; written before read)
+  always @(posedge clk) begin
+    if (job_start) begin
+      cfg_n_m1   <= cfg_n_m1_in;
+      ker_last_w <= ker_last_w_lut;
+    end else if ((state == ST_IMG) && do_write &&
+                 (!is_row_last || (rows_written[5:0] != cfg_n_m1))) begin
+      if (next_cnt >= 2'd1) buf0 <= next_buf0;
+      if (next_cnt >= 2'd2) buf1 <= next_buf1;
+      if (next_cnt == 2'd3) buf2 <= next_buf2;
     end
   end
 

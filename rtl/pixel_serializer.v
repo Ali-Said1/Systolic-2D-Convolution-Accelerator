@@ -122,16 +122,18 @@ module pixel_serializer (
   assign ker_rd_en   = ker_prime_word0 || ker_prefetch_next;
   assign ker_rd_addr = ker_prime_word0 ? 8'd0 : ({2'b00, w_idx[7:2]} + 8'd1);
 
-  wire [31:0] w_word_cur = ker_rd_d1 ? ker_dout : w_word_reg;
-  reg  [7:0]  cur_w_byte;
+  // Bypass 32-bit 2:1 mux + 4:1 byte mux on half-cycle ker_dout return path:
+  // whenever ker_rd_d1==1 on an active weight beat, w_idx[1:0] is always 2'd0.
+  reg [7:0] reg_w_byte;
   always @(*) begin
     case (w_idx[1:0])
-      2'd0: cur_w_byte = w_word_cur[7:0];
-      2'd1: cur_w_byte = w_word_cur[15:8];
-      2'd2: cur_w_byte = w_word_cur[23:16];
-      2'd3: cur_w_byte = w_word_cur[31:24];
+      2'd0: reg_w_byte = w_word_reg[7:0];
+      2'd1: reg_w_byte = w_word_reg[15:8];
+      2'd2: reg_w_byte = w_word_reg[23:16];
+      2'd3: reg_w_byte = w_word_reg[31:24];
     endcase
   end
+  wire [7:0] cur_w_byte = ker_rd_d1 ? ker_dout[7:0] : reg_w_byte;
 
   assign px_bus = {
     sr7[7:0], sr6[7:0], sr5[7:0], sr4[7:0],
@@ -141,7 +143,6 @@ module pixel_serializer (
   always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       fetching   <= 1'b0;
-      cur_row0   <= 6'd0;
       k_i        <= 5'd0;
       g          <= 3'd0;
       beat       <= 2'd2;
@@ -149,20 +150,6 @@ module pixel_serializer (
       ret_valid  <= 1'b0;
       ret_beat   <= 2'd0;
       ret_swap   <= 1'b0;
-      sr0        <= 32'd0;
-      sr1        <= 32'd0;
-      sr2        <= 32'd0;
-      sr3        <= 32'd0;
-      sr4        <= 32'd0;
-      sr5        <= 32'd0;
-      sr6        <= 32'd0;
-      sr7        <= 32'd0;
-      hold1      <= 32'd0;
-      hold3      <= 32'd0;
-      hold4      <= 32'd0;
-      hold5      <= 32'd0;
-      hold6      <= 32'd0;
-      hold7      <= 32'd0;
       hold1_vld  <= 1'b0;
       hold3_vld  <= 1'b0;
       hold4_vld  <= 1'b0;
@@ -174,13 +161,10 @@ module pixel_serializer (
       w_ki       <= 5'd0;
       w_kcyc     <= 5'd0;
       w_idx      <= 8'd0;
-      w_word_reg <= 32'd0;
-      w_byte     <= 8'd0;
       w_valid    <= 1'b0;
       w_last_mac <= 1'b0;
     end else if (job_clear) begin
       fetching   <= 1'b0;
-      cur_row0   <= 6'd0;
       k_i        <= 5'd0;
       g          <= 3'd0;
       beat       <= 2'd2;
@@ -188,20 +172,6 @@ module pixel_serializer (
       ret_valid  <= 1'b0;
       ret_beat   <= 2'd0;
       ret_swap   <= 1'b0;
-      sr0        <= 32'd0;
-      sr1        <= 32'd0;
-      sr2        <= 32'd0;
-      sr3        <= 32'd0;
-      sr4        <= 32'd0;
-      sr5        <= 32'd0;
-      sr6        <= 32'd0;
-      sr7        <= 32'd0;
-      hold1      <= 32'd0;
-      hold3      <= 32'd0;
-      hold4      <= 32'd0;
-      hold5      <= 32'd0;
-      hold6      <= 32'd0;
-      hold7      <= 32'd0;
       hold1_vld  <= 1'b0;
       hold3_vld  <= 1'b0;
       hold4_vld  <= 1'b0;
@@ -213,78 +183,33 @@ module pixel_serializer (
       w_ki       <= 5'd0;
       w_kcyc     <= 5'd0;
       w_idx      <= 8'd0;
-      w_word_reg <= 32'd0;
-      w_byte     <= 8'd0;
       w_valid    <= 1'b0;
       w_last_mac <= 1'b0;
     end else if (en) begin
       // ------------------------------------------------------------------
-      // 1. Default 1-byte shift on all 8 row serializers + staggered reloads
+      // 1. Control valid tokens for staggered reloads
       // ------------------------------------------------------------------
-      sr0 <= {8'd0, sr0[31:8]};
-      sr1 <= {8'd0, sr1[31:8]};
-      sr2 <= {8'd0, sr2[31:8]};
-      sr3 <= {8'd0, sr3[31:8]};
-      sr4 <= {8'd0, sr4[31:8]};
-      sr5 <= {8'd0, sr5[31:8]};
-      sr6 <= {8'd0, sr6[31:8]};
-      sr7 <= {8'd0, sr7[31:8]};
-
       case (beat)
         2'd3: begin
-          // ret_beat == 2: returned data is (r0, r1)
-          if (ret_valid && (ret_beat == 2'd2)) begin
-            sr0       <= ret_even;
-            hold1     <= ret_odd;
-            hold1_vld <= 1'b1;
-          end
-          if (hold4_vld) begin
-            sr4       <= hold4;
-            hold4_vld <= 1'b0;
-          end
+          if (ret_valid && (ret_beat == 2'd2)) hold1_vld <= 1'b1;
+          if (hold4_vld)                       hold4_vld <= 1'b0;
         end
         2'd0: begin
-          // ret_beat == 3: returned data is (r4, r5)
-          if (hold1_vld) begin
-            sr1       <= hold1;
-            hold1_vld <= 1'b0;
-          end
-          if (hold5_vld) begin
-            sr5       <= hold5;
-            hold5_vld <= 1'b0;
-          end
+          if (hold1_vld)                       hold1_vld <= 1'b0;
+          if (hold5_vld)                       hold5_vld <= 1'b0;
           if (ret_valid && (ret_beat == 2'd3)) begin
-            hold4     <= ret_even;
-            hold5     <= ret_odd;
             hold4_vld <= 1'b1;
             hold5_vld <= 1'b1;
           end
         end
         2'd1: begin
-          // ret_beat == 0: returned data is (r2, r3)
-          if (ret_valid && (ret_beat == 2'd0)) begin
-            sr2       <= ret_even;
-            hold3     <= ret_odd;
-            hold3_vld <= 1'b1;
-          end
-          if (hold6_vld) begin
-            sr6       <= hold6;
-            hold6_vld <= 1'b0;
-          end
+          if (ret_valid && (ret_beat == 2'd0)) hold3_vld <= 1'b1;
+          if (hold6_vld)                       hold6_vld <= 1'b0;
         end
         2'd2: begin
-          // ret_beat == 1: returned data is (r6, r7)
-          if (hold3_vld) begin
-            sr3       <= hold3;
-            hold3_vld <= 1'b0;
-          end
-          if (hold7_vld) begin
-            sr7       <= hold7;
-            hold7_vld <= 1'b0;
-          end
+          if (hold3_vld)                       hold3_vld <= 1'b0;
+          if (hold7_vld)                       hold7_vld <= 1'b0;
           if (ret_valid && (ret_beat == 2'd1)) begin
-            hold6     <= ret_even;
-            hold7     <= ret_odd;
             hold6_vld <= 1'b1;
             hold7_vld <= 1'b1;
           end
@@ -303,7 +228,6 @@ module pixel_serializer (
           if (is_last_group) begin
             if (tile_start) begin
               fetching <= 1'b1;
-              cur_row0 <= tile_row0;
               k_i      <= 5'd0;
               g        <= 3'd0;
               beat     <= 2'd2;
@@ -335,7 +259,6 @@ module pixel_serializer (
         end
         if ((tail_cnt == 4'd0) && tile_start) begin
           fetching <= 1'b1;
-          cur_row0 <= tile_row0;
           k_i      <= 5'd0;
           g        <= 3'd0;
           beat     <= 2'd2;
@@ -343,11 +266,8 @@ module pixel_serializer (
       end
 
       // ------------------------------------------------------------------
-      // 3. Kernel 4-byte-to-1-byte/cycle unpacker (aligned 1:1 with sr0)
+      // 3. Kernel unpacker control
       // ------------------------------------------------------------------
-      if (ker_rd_d1) begin
-        w_word_reg <= ker_dout;
-      end
       ker_rd_d1 <= ker_rd_en;
 
       if (ker_prime_word0) begin
@@ -355,17 +275,14 @@ module pixel_serializer (
         w_ki       <= 5'd0;
         w_kcyc     <= 5'd0;
         w_idx      <= 8'd0;
-        w_byte     <= 8'd0;
         w_valid    <= 1'b0;
         w_last_mac <= 1'b0;
       end else if (w_active) begin
         if (w_kcyc < cfg_k) begin
-          w_byte     <= cur_w_byte;
           w_valid    <= 1'b1;
           w_last_mac <= (w_ki == k_minus_1) && (w_kcyc == k_minus_1);
           w_idx      <= w_idx + 8'd1;
         end else begin
-          w_byte     <= 8'd0;
           w_valid    <= 1'b0;
           w_last_mac <= 1'b0;
         end
@@ -381,9 +298,78 @@ module pixel_serializer (
           w_kcyc <= w_kcyc + 5'd1;
         end
       end else begin
-        w_byte     <= 8'd0;
         w_valid    <= 1'b0;
         w_last_mac <= 1'b0;
+      end
+    end
+  end
+
+  // Pure datapath registers (no async reset, no job_clear): qualified by
+  // w_valid, hold*_vld, ret_valid, and systolic valid_v tokens.
+  always @(posedge clk) begin
+    if (en) begin
+      sr0 <= {8'd0, sr0[31:8]};
+      sr1 <= {8'd0, sr1[31:8]};
+      sr2 <= {8'd0, sr2[31:8]};
+      sr3 <= {8'd0, sr3[31:8]};
+      sr4 <= {8'd0, sr4[31:8]};
+      sr5 <= {8'd0, sr5[31:8]};
+      sr6 <= {8'd0, sr6[31:8]};
+      sr7 <= {8'd0, sr7[31:8]};
+
+      case (beat)
+        2'd3: begin
+          if (ret_valid && (ret_beat == 2'd2)) begin
+            sr0   <= ret_even;
+            hold1 <= ret_odd;
+          end
+          if (hold4_vld) sr4 <= hold4;
+        end
+        2'd0: begin
+          if (hold1_vld) sr1 <= hold1;
+          if (hold5_vld) sr5 <= hold5;
+          if (ret_valid && (ret_beat == 2'd3)) begin
+            hold4 <= ret_even;
+            hold5 <= ret_odd;
+          end
+        end
+        2'd1: begin
+          if (ret_valid && (ret_beat == 2'd0)) begin
+            sr2   <= ret_even;
+            hold3 <= ret_odd;
+          end
+          if (hold6_vld) sr6 <= hold6;
+        end
+        2'd2: begin
+          if (hold3_vld) sr3 <= hold3;
+          if (hold7_vld) sr7 <= hold7;
+          if (ret_valid && (ret_beat == 2'd1)) begin
+            hold6 <= ret_even;
+            hold7 <= ret_odd;
+          end
+        end
+      endcase
+
+      if (fetching && (beat == 2'd1) && is_last_group && tile_start) begin
+        cur_row0 <= tile_row0;
+      end else if (!fetching && (tail_cnt == 4'd0) && tile_start) begin
+        cur_row0 <= tile_row0;
+      end
+
+      if (ker_rd_d1) begin
+        w_word_reg <= ker_dout;
+      end
+
+      if (ker_prime_word0) begin
+        w_byte <= 8'd0;
+      end else if (w_active) begin
+        if (w_kcyc < cfg_k) begin
+          w_byte <= cur_w_byte;
+        end else begin
+          w_byte <= 8'd0;
+        end
+      end else begin
+        w_byte <= 8'd0;
       end
     end
   end

@@ -50,17 +50,21 @@ module systolic_array (
 
   always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      w_pipe  <= 112'd0;
       v_pipe  <= 14'd0;
       lm_pipe <= 14'd0;
     end else if (job_clear) begin
-      w_pipe  <= 112'd0;
       v_pipe  <= 14'd0;
       lm_pipe <= 14'd0;
     end else if (en) begin
-      w_pipe  <= {w_pipe[103:0], w_byte};
       v_pipe  <= {v_pipe[12:0],  w_valid};
       lm_pipe <= {lm_pipe[12:0], w_last_mac};
+    end
+  end
+
+  // Weight shift pipe needs no async reset or job_clear (qualified by v_pipe)
+  always @(posedge clk) begin
+    if (en) begin
+      w_pipe <= {w_pipe[103:0], w_byte};
     end
   end
 
@@ -129,8 +133,9 @@ module systolic_array (
                         (drain_pair_sel == 2'd1) ? drain_v[3] :
                         (drain_pair_sel == 2'd2) ? drain_v[5] : drain_v[7];
 
-  // PE(7,7) registers valid_out & last_mac_out on the same clock edge that
-  // it captures mac_sum into drain_reg (valid_v[(7+1)*8+7], last_mac_v[71]).
-  assign tile_drain_ready = valid_v[71] & last_mac_v[71];
+  // Tap PE(3,7) output (valid_v[(3+1)*8+7], last_mac_v[39]), 4 cycles earlier
+  // than PE(7,7). With ctrl_top's 1-cycle registered launch, Row-0 drain begins
+  // at P+19 and shift_up #1 fires at P+22, 1 cycle after PE(7,7) captures at P+21.
+  assign tile_drain_ready = valid_v[39] & last_mac_v[39];
 
 endmodule

@@ -52,14 +52,17 @@ module tb_pe;
   reg        g_valid_out;
   reg        g_last_out;
 
+  reg        g_dp_known = 1'b0;
+
   task check_outputs;
     input [8*48-1:0] label;
     begin
       if (valid_out !== g_valid_out ||
           last_mac_out !== g_last_out ||
-          px_out !== g_px_out ||
-          w_out !== g_w_out ||
-          drain_out !== g_drain) begin
+          (g_dp_known &&
+           (px_out !== g_px_out ||
+            w_out !== g_w_out ||
+            drain_out !== g_drain))) begin
         $display("[FAIL] %0s @%0t: got v=%b l=%b px=%0d w=%0d dr=%0d | exp v=%b l=%b px=%0d w=%0d dr=%0d",
                  label, $time, valid_out, last_mac_out, px_out, w_out, drain_out,
                  g_valid_out, g_last_out, g_px_out, g_w_out, g_drain);
@@ -74,26 +77,30 @@ module tb_pe;
     begin
       @(posedge clk);
       #1;
+      next_sum = g_acc + (valid_in ? (px_in * w_in) : 24'd0);
       if (!rst_n || job_clear) begin
         g_acc       = 24'd0;
-        g_drain     = 24'd0;
-        g_px_out    = 8'd0;
-        g_w_out     = 8'd0;
         g_valid_out = 1'b0;
         g_last_out  = 1'b0;
       end else if (en) begin
-        g_px_out    = px_in;
-        g_w_out     = w_in;
         g_valid_out = valid_in;
         g_last_out  = last_mac_in;
-        next_sum    = g_acc + (valid_in ? (px_in * w_in) : 24'd0);
+        if (valid_in && last_mac_in) begin
+          g_acc = 24'd0;
+        end else if (valid_in) begin
+          g_acc = next_sum;
+        end
+      end
+      // Datapath registers (px_out, w_out, drain_reg) ignore rst_n & job_clear
+      if (en) begin
+        g_px_out = px_in;
+        g_w_out  = w_in;
         if (valid_in && last_mac_in) begin
           g_drain = next_sum;
-          g_acc   = 24'd0;
-        end else begin
-          if (valid_in) g_acc = next_sum;
-          if (shift_up) g_drain = drain_in;
+        end else if (shift_up) begin
+          g_drain = drain_in;
         end
+        g_dp_known = 1'b1;
       end
       check_outputs(label);
     end

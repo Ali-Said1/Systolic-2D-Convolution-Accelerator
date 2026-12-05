@@ -38,7 +38,7 @@ module ctrl_top (
   // Global pipeline enable & per-job clear
   output wire       en,
   output wire       job_start,
-  output wire       job_clear,
+  output reg        job_clear,
 
   // Latched configuration for downstream blocks
   output reg  [4:0] cfg_k_q,
@@ -82,7 +82,7 @@ module ctrl_top (
   reg [5:0] active_row0;
   reg       fetch_done;
 
-  // Shadow drain hazard countdown (50 en-cycles from w_last_mac)
+  // Shadow drain hazard countdown (45 en-cycles from w_last_mac, paired with PE(3,7) tap)
   reg [5:0] drain_rem_cyc;
 
   // Row-0 drain sequencer state: drain_beat = {drain_row[2:0], drain_pair_sel[1:0]}
@@ -108,7 +108,6 @@ module ctrl_top (
   assign ready     = (state == ST_IDLE);
   assign en        = ~global_stall;
   assign job_start = (state == ST_IDLE) && start;
-  assign job_clear = job_start;
 
   // Fetch & circular guard
   wire [6:0] needed_rows    = {1'b0, next_fetch_row0} + {2'b00, cfg_k_q};
@@ -138,20 +137,15 @@ module ctrl_top (
 
   always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      state           <= ST_RESET;
-      cfg_k_q         <= 5'd0;
-      cfg_m_q         <= 8'd0;
-      cfg_s_q         <= 5'd0;
-      cfg_o_m1        <= 6'd0;
-      next_fetch_row0 <= 6'd0;
-      active_row0     <= 6'd0;
-      fetch_done      <= 1'b0;
-      compute_active  <= 1'b0;
-      drain_rem_cyc   <= 6'd0;
-      drain_active    <= 1'b0;
-      drain_row_idx   <= 6'd0;
-      drain_beat      <= 5'd0;
+      state          <= ST_RESET;
+      job_clear      <= 1'b0;
+      fetch_done     <= 1'b0;
+      compute_active <= 1'b0;
+      drain_rem_cyc  <= 6'd0;
+      drain_active   <= 1'b0;
     end else begin
+      job_clear <= job_start;
+
       case (state)
         ST_RESET: begin
           state <= ST_IDLE;
@@ -159,19 +153,11 @@ module ctrl_top (
 
         ST_IDLE: begin
           if (start) begin
-            state           <= ST_RUN;
-            cfg_k_q         <= cfg_kernel_size;
-            cfg_m_q         <= cfg_scale;
-            cfg_s_q         <= cfg_shift;
-            cfg_o_m1        <= init_o_m1;
-            next_fetch_row0 <= 6'd0;
-            active_row0     <= 6'd0;
-            fetch_done      <= 1'b0;
-            compute_active  <= 1'b0;
-            drain_rem_cyc   <= 6'd0;
-            drain_active    <= 1'b0;
-            drain_row_idx   <= 6'd0;
-            drain_beat      <= 5'd0;
+            state          <= ST_RUN;
+            fetch_done     <= 1'b0;
+            compute_active <= 1'b0;
+            drain_rem_cyc  <= 6'd0;
+            drain_active   <= 1'b0;
           end
         end
 
@@ -182,36 +168,28 @@ module ctrl_top (
             drain_active   <= 1'b0;
             drain_rem_cyc  <= 6'd0;
           end else if (en) begin
-            // 1. Tile fetch launcher
+            // 1. Tile fetch launcher control
             if (tile_start) begin
-              active_row0    <= next_fetch_row0;
               compute_active <= 1'b1;
               if (next_fetch_row0 == cfg_o_m1) begin
                 fetch_done <= 1'b1;
-              end else begin
-                next_fetch_row0 <= next_fetch_row0 + 6'd1;
               end
             end
 
-            // 2. Shadow drain_reg hazard countdown (50 en-cycles from w_last_mac)
+            // 2. Shadow drain_reg hazard countdown (45 en-cycles from w_last_mac)
             if (w_last_mac) begin
-              drain_rem_cyc <= 6'd50;
+              drain_rem_cyc <= 6'd45;
             end else if (drain_rem_cyc != 6'd0) begin
               drain_rem_cyc <= drain_rem_cyc - 6'd1;
             end
 
-            // 3. Row-0 upward drain sequencer
+            // 3. Row-0 upward drain sequencer control
             if (drain_active) begin
               if (is_drain_end) begin
-                drain_active  <= 1'b0;
-                drain_beat    <= 5'd0;
-                drain_row_idx <= drain_row_idx + 6'd1;
-              end else begin
-                drain_beat <= drain_beat + 5'd1;
+                drain_active <= 1'b0;
               end
             end else if (tile_drain_ready) begin
               drain_active <= 1'b1;
-              drain_beat   <= 5'd0;
             end
           end
         end
@@ -220,6 +198,38 @@ module ctrl_top (
           state <= ST_IDLE;
         end
       endcase
+    end
+  end
+
+  // Config & counter datapath FFs (no async reset; written on ST_IDLE && start before use)
+  always @(posedge clk) begin
+    if ((state == ST_IDLE) && start) begin
+      cfg_k_q         <= cfg_kernel_size;
+      cfg_m_q         <= cfg_scale;
+      cfg_s_q         <= cfg_shift;
+      cfg_o_m1        <= init_o_m1;
+      next_fetch_row0 <= 6'd0;
+      active_row0     <= 6'd0;
+      drain_row_idx   <= 6'd0;
+      drain_beat      <= 5'd0;
+    end else if ((state == ST_RUN) && !done_in && en) begin
+      if (tile_start) begin
+        active_row0 <= next_fetch_row0;
+        if (next_fetch_row0 != cfg_o_m1) begin
+          next_fetch_row0 <= next_fetch_row0 + 6'd1;
+        end
+      end
+
+      if (drain_active) begin
+        if (is_drain_end) begin
+          drain_beat    <= 5'd0;
+          drain_row_idx <= drain_row_idx + 6'd1;
+        end else begin
+          drain_beat <= drain_beat + 5'd1;
+        end
+      end else if (tile_drain_ready) begin
+        drain_beat <= 5'd0;
+      end
     end
   end
 

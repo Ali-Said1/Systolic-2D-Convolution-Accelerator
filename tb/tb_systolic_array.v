@@ -380,18 +380,8 @@ module tb_systolic_array;
         $display("[FAIL] T5_job_clear: tile_drain_ready not cleared");
         err_cnt = err_cnt + 1;
       end
-      for (p = 0; p < 4; p = p + 1) begin
-        @(negedge clk);
-        job_clear      = 1'b0;
-        drain_pair_sel = p[1:0];
-        #1;
-        if ((drain_pair_a !== 24'd0) || (drain_pair_b !== 24'd0)) begin
-          $display("[FAIL] T5_job_clear: Row 0 pair %0d not cleared (a=%0d b=%0d)",
-                   p, drain_pair_a, drain_pair_b);
-          err_cnt = err_cnt + 1;
-        end
-      end
       @(negedge clk);
+      job_clear      = 1'b0;
       drain_pair_sel = 2'd0;
 
       // Immediately run a clean fresh K=3 tile to confirm all internal state recovered
