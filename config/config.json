@@ -1,0 +1,91 @@
+{
+  "DESIGN_NAME": "conv_accel",
+  "VERILOG_FILES": [
+    "dir::../rtl/pe.v",
+    "dir::../rtl/systolic_array.v",
+    "dir::../rtl/sram_subsystem.v",
+    "dir::../rtl/input_aligner.v",
+    "dir::../rtl/pixel_serializer.v",
+    "dir::../rtl/output_rescaler.v",
+    "dir::../rtl/output_packer.v",
+    "dir::../rtl/ctrl_top.v",
+    "dir::../rtl/conv_accel.v"
+  ],
+  "CLOCK_PORT": "clk",
+  "CLOCK_PERIOD": 16.0,
+  "SYNTH_STRATEGY": "AREA 2",
+  "PRIMARY_GDSII_STREAMOUT_TOOL": "klayout",
+  "MAGIC_DRC_MAGLEFS": [
+    "pdk_dir::libs.ref/sky130_sram_macros/maglef/sky130_sram_1kbyte_1rw1r_32x256_8.mag"
+  ],
+  "EXTRA_EXCLUDED_CELLS": [
+    "sky130_fd_sc_hd__clkdlybuf*",
+    "sky130_fd_sc_hd__dlygate*",
+    "sky130_fd_sc_hd__dlymetal*",
+    "sky130_fd_sc_hd__buf_1"
+  ],
+  "MAX_FANOUT_CONSTRAINT": 16,
+  "RSZ_CORNERS": [
+    "nom_tt_025C_1v80",
+    "min_tt_025C_1v80",
+    "max_tt_025C_1v80",
+    "min_ff_n40C_1v95",
+    "max_ff_n40C_1v95"
+  ],
+  "PL_RESIZER_HOLD_SLACK_MARGIN": 0.015,
+  "GRT_RESIZER_HOLD_SLACK_MARGIN": 0.04,
+  "RUN_POST_GRT_DESIGN_REPAIR": true,
+  "RUN_POST_GRT_RESIZER_TIMING": true,
+  "IO_PIN_ORDER_CFG": "dir::pin_order.cfg",
+  "FP_SIZING": "absolute",
+  "DIE_AREA": [0, 0, 1760, 1190],
+  "PL_TARGET_DENSITY_PCT": 50,
+  "GPL_CELL_PADDING": 2,
+  "DPL_CELL_PADDING": 2,
+  "FP_MACRO_HORIZONTAL_HALO": 15,
+  "FP_MACRO_VERTICAL_HALO": 15,
+  "GRT_MACRO_EXTENSION": 1,
+  "GRT_OVERFLOW_ITERS": 100,
+  "GRT_ANTENNA_REPAIR_ITERS": 10,
+  "GRT_ANTENNA_REPAIR_MARGIN": 20,
+  "DRT_ANTENNA_REPAIR_ITERS": 10,
+  "DRT_ANTENNA_REPAIR_MARGIN": 20,
+  "PDN_MACRO_CONNECTIONS": [
+    "u_sram_subsystem\\.u_(img_bank0|img_bank1|ker_sram)$ VPWR VGND vccd1 vssd1"
+  ],
+  "MACROS": {
+    "sky130_sram_1kbyte_1rw1r_32x256_8": {
+      "gds": [
+        "pdk_dir::libs.ref/sky130_sram_macros/gds/sky130_sram_1kbyte_1rw1r_32x256_8.gds"
+      ],
+      "lef": [
+        "pdk_dir::libs.ref/sky130_sram_macros/lef/sky130_sram_1kbyte_1rw1r_32x256_8.lef"
+      ],
+      "spice": [
+        "pdk_dir::libs.ref/sky130_sram_macros/spice/sky130_sram_1kbyte_1rw1r_32x256_8.spice"
+      ],
+      "vh": [
+        "dir::lib/sky130_sram_1kbyte_1rw1r_32x256_8.vh"
+      ],
+      "lib": {
+        "*": [
+          "dir::lib/sky130_sram_1kbyte_1rw1r_32x256_8_TT_1p8V_25C.lib"
+        ]
+      },
+      "instances": {
+        "u_sram_subsystem.u_img_bank0": {
+          "location": [55, 730],
+          "orientation": "N"
+        },
+        "u_sram_subsystem.u_img_bank1": {
+          "location": [640, 730],
+          "orientation": "N"
+        },
+        "u_sram_subsystem.u_ker_sram": {
+          "location": [1225, 730],
+          "orientation": "N"
+        }
+      }
+    }
+  }
+}

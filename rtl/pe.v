@@ -33,15 +33,11 @@ module pe (
   reg [23:0] acc;        // 24-bit running sum for assigned output pixel
   reg [23:0] drain_reg;  // 24-bit shadow register for overlapped draining
 
-  // Gate multiplier operands when valid_in is low to eliminate idle switching.
-  wire [7:0]  mul_a;
-  wire [7:0]  mul_b;
+  // Multiply unconditionally; acc and drain_reg updates are already gated by valid_in,
+  // keeping high-fanout valid_v off the multiplier critical path.
   wire [15:0] prod;
   wire [23:0] mac_sum;
-  // Those won't synthesize into a mux, just tiny AND gates
-  assign mul_a   = valid_in ? px_in : 8'd0;
-  assign mul_b   = valid_in ? w_in  : 8'd0;
-  assign prod    = mul_a * mul_b;
+  assign prod    = px_in * w_in;
   assign mac_sum = acc + {8'd0, prod};
 
   assign drain_out = drain_reg;
