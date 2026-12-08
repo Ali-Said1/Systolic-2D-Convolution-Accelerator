@@ -45,10 +45,8 @@ module output_rescaler (
   reg        col_valid_s1;
 
   wire        active_in = valid_in & col_valid_in;
-  wire [23:0] mul_acc   = active_in ? acc_in : 24'd0;
-  wire [7:0]  mul_m     = active_in ? cfg_m  : 8'd0;
-  wire [19:0] prod_lo_d = mul_acc[11:0]  * mul_m;
-  wire [19:0] prod_hi_d = mul_acc[23:12] * mul_m;
+  wire [19:0] prod_lo_d = acc_in[11:0]  * cfg_m;
+  wire [19:0] prod_hi_d = acc_in[23:12] * cfg_m;
 
   // ------------------------------------------------------------------
   // Stage 2: 20-bit combine + shift-first 8-bit round-half-up + saturate

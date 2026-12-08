@@ -93,16 +93,21 @@ module ctrl_top (
   wire [6:0] init_o_m1_full = cfg_image_size - {2'b00, cfg_kernel_size};
   wire [5:0] init_o_m1      = init_o_m1_full[5:0];
 
-  // 4-entry 6-bit hazard threshold LUT (3 + (K-1)*T_krow + (K-1); >=5 always > 50)
+  // 4-entry 6-bit hazard threshold LUT (4 + (K-1)*T_krow + (K-1), matching
+  // 2-cycle SRAM read latency; K >= 5 always exceeds max drain guard 45)
   reg [5:0] cyc_thresh;
   always @(*) begin
     case (cfg_k_q)
-      5'd2:    cyc_thresh = 6'd16;
-      5'd3:    cyc_thresh = 6'd29;
-      5'd4:    cyc_thresh = 6'd42;
-      default: cyc_thresh = 6'd55;
+      5'd2:    cyc_thresh = 6'd17;
+      5'd3:    cyc_thresh = 6'd30;
+      5'd4:    cyc_thresh = 6'd43;
+      default: cyc_thresh = 6'd56;
     endcase
   end
+
+  // Dynamic shadow-drain guard: 17 + 4*R en-cycles from w_last_mac until
+  // PE(0,0) finishes reading the last active row R = cfg_o_m1[5:3] (R=7 -> 45).
+  wire [5:0] drain_guard_cyc = 6'd17 + {1'b0, cfg_o_m1[5:3], 2'b00};
 
   // Top-level handshakes & global enables
   assign ready     = (state == ST_IDLE);
@@ -120,16 +125,17 @@ module ctrl_top (
   assign row0_cur   = active_row0;
 
   // Drain outputs to systolic_array & output_rescaler
-  wire [5:0] cur_col_a    = {drain_beat, 1'b0};
-  wire [5:0] cur_col_b    = {drain_beat, 1'b1};
-  wire       is_last_row  = (drain_row_idx == cfg_o_m1);
-  wire       is_last_beat = is_last_row && (drain_beat == cfg_o_m1[5:1]);
-  wire       is_drain_end = is_last_beat || (drain_beat == 5'd31);
+  wire [5:0] cur_col_a        = {drain_beat, 1'b0};
+  wire [5:0] cur_col_b        = {drain_beat, 1'b1};
+  wire       is_last_row      = (drain_row_idx == cfg_o_m1);
+  wire       is_row_last_beat = (drain_beat == cfg_o_m1[5:1]);
+  wire       is_last_beat     = is_last_row && is_row_last_beat;
+  wire       is_drain_end     = is_row_last_beat;
 
   assign drain_pair_sel  = drain_beat[1:0];
-  // 7 shifts per 8-row tile: rows 0..6 shift next row up; Row 7 needs no upward shift.
-  assign shift_up        = drain_active && (drain_beat[1:0] == 2'd3) &&
-                           (drain_beat[4:2] != 3'd7) && !is_last_beat;
+  // Early per-row termination: stop shifting once the last in-bounds pair is
+  // drained on every row (eliminates wasted OOB shift_up pulses on rows 0..O-2).
+  assign shift_up        = drain_active && (drain_beat[1:0] == 2'd3) && !is_row_last_beat;
   assign res_valid_in    = drain_active;
   assign res_last_in     = drain_active && is_last_beat;
   assign res_col_valid_a = (cur_col_a <= cfg_o_m1);
@@ -176,9 +182,9 @@ module ctrl_top (
               end
             end
 
-            // 2. Shadow drain_reg hazard countdown (45 en-cycles from w_last_mac)
+            // 2. Shadow drain_reg hazard countdown (17 + 4*R en-cycles from w_last_mac)
             if (w_last_mac) begin
-              drain_rem_cyc <= 6'd45;
+              drain_rem_cyc <= drain_guard_cyc;
             end else if (drain_rem_cyc != 6'd0) begin
               drain_rem_cyc <= drain_rem_cyc - 6'd1;
             end

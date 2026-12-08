@@ -32,13 +32,15 @@ module pe (
 
   reg [23:0] acc;        // 24-bit running sum for assigned output pixel
   reg [23:0] drain_reg;  // 24-bit shadow register for overlapped draining
+  reg [15:0] prod_q;     // Stage-1 registered 8x8 product
+  reg        valid_p;    // Stage-1 pipelined valid token for Stage-2 MAC
+  reg        last_mac_p; // Stage-1 pipelined last_mac token for Stage-2 MAC
 
-  // Multiply unconditionally; acc and drain_reg updates are already gated by valid_in,
-  // keeping high-fanout valid_v off the multiplier critical path.
-  wire [15:0] prod;
+  // Stage 1: 8x8 unsigned multiply; Stage 2: 24-bit accumulate.
+  wire [15:0] prod_d;
   wire [23:0] mac_sum;
-  assign prod    = px_in * w_in;
-  assign mac_sum = acc + {8'd0, prod};
+  assign prod_d  = px_in * w_in;
+  assign mac_sum = acc + {8'd0, prod_q};
 
   assign drain_out = drain_reg;
 
@@ -47,33 +49,40 @@ module pe (
       acc          <= 24'd0;
       valid_out    <= 1'b0;
       last_mac_out <= 1'b0;
+      valid_p      <= 1'b0;
+      last_mac_p   <= 1'b0;
     end else if (job_clear) begin
       acc          <= 24'd0;
       valid_out    <= 1'b0;
       last_mac_out <= 1'b0;
+      valid_p      <= 1'b0;
+      last_mac_p   <= 1'b0;
     end else if (en) begin
-      // Systolic hop tokens advance every enabled cycle so skewed data
-      // streams continue moving across columns/rows even on idle valid=0 beats.
+      // Systolic hop tokens advance every enabled cycle (1 hop/cycle unchanged).
       valid_out    <= valid_in;
       last_mac_out <= last_mac_in;
+      valid_p      <= valid_in;
+      last_mac_p   <= last_mac_in;
 
-      // On the final MAC of a tile, acc clears to 0 for the next output row.
-      if (valid_in && last_mac_in) begin
+      // Stage 2: on the final MAC of a tile, acc clears to 0 for the next row.
+      if (valid_p && last_mac_p) begin
         acc <= 24'd0;
-      end else if (valid_in) begin
+      end else if (valid_p) begin
         acc <= mac_sum;
       end
     end
   end
 
   // Pure datapath registers (no async reset, no job_clear): consumers are
-  // always qualified by valid_out / last_mac_out or tile_drain_ready.
+  // always qualified by valid_out / valid_p / last_mac_p or tile_drain_ready.
   always @(posedge clk) begin
     if (en) begin
       px_out <= px_in;
       w_out  <= w_in;
+      prod_q <= prod_d;
 
-      if (valid_in && last_mac_in) begin
+      // Independent of valid_p so overlapped shift_up is never suppressed.
+      if (valid_p && last_mac_p) begin
         drain_reg <= mac_sum;
       end else if (shift_up) begin
         drain_reg <= drain_in;

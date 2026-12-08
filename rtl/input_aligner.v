@@ -90,8 +90,14 @@ module input_aligner (
   wire [5:0] cfg_n_m1_in   = cfg_n_m1_full[5:0];
   wire       is_row_last   = (wr_word_col == cfg_n_m1[5:2]);
   wire [2:0] need          = is_row_last ? ({1'b0, cfg_n_m1[1:0]} + 3'd1) : 3'd4;
-  wire       do_flush      = ({1'b0, cnt} >= need);
+  wire       do_flush      = is_row_last && (cnt > cfg_n_m1[1:0]);
   wire [1:0] next_cnt      = cnt - need[1:0];
+
+  reg        in_ready_q;
+  wire [3:0] next_wr_word_col = wr_word_col + 4'd1;
+  wire [6:0] next_rows_written = rows_written + 7'd1;
+  wire       next_is_row_last = (next_wr_word_col == cfg_n_m1[5:2]);
+  wire       next_do_flush    = next_is_row_last && (next_cnt > cfg_n_m1[1:0]);
 
   reg        do_write;
   reg        do_accept;
@@ -100,7 +106,7 @@ module input_aligner (
   reg [7:0]  next_buf0, next_buf1, next_buf2;
 
   always @(*) begin
-    in_ready     = 1'b0;
+    in_ready     = in_ready_q;
     ker_wr_en    = 1'b0;
     ker_wr_addr  = 8'd0;
     ker_wr_data  = 32'd0;
@@ -180,7 +186,6 @@ module input_aligner (
 
     case (state)
       ST_KER: begin
-        in_ready     = 1'b1;
         ker_wr_en    = in_valid;
         ker_wr_addr  = {2'b00, ker_cnt};
         ker_wr_data  = in_data;
@@ -188,8 +193,7 @@ module input_aligner (
       end
 
       ST_IMG: begin
-        in_ready  = can_write_row && !do_flush;
-        do_accept = in_ready && in_valid;
+        do_accept = in_ready_q && in_valid;
         do_write  = can_write_row && (do_flush || do_accept);
 
         img_wr_en    = do_write;
@@ -207,7 +211,6 @@ module input_aligner (
       end
 
       default: begin
-        in_ready = 1'b0;
       end
     endcase
   end
@@ -220,6 +223,7 @@ module input_aligner (
       rows_written <= 7'd0;
       cnt          <= 2'd0;
       input_done   <= 1'b0;
+      in_ready_q   <= 1'b0;
     end else if (job_start) begin
       state        <= ST_KER;
       ker_cnt      <= 6'd0;
@@ -227,9 +231,11 @@ module input_aligner (
       rows_written <= 7'd0;
       cnt          <= 2'd0;
       input_done   <= 1'b0;
+      in_ready_q   <= 1'b1;
     end else begin
       case (state)
         ST_KER: begin
+          in_ready_q <= 1'b1;
           if (in_valid) begin
             if (ker_cnt == ker_last_w) begin
               ker_cnt <= 6'd0;
@@ -244,23 +250,29 @@ module input_aligner (
           if (do_write) begin
             if (is_row_last) begin
               wr_word_col  <= 4'd0;
-              rows_written <= rows_written + 7'd1;
+              rows_written <= next_rows_written;
               if (rows_written[5:0] == cfg_n_m1) begin
                 state      <= ST_IDLE;
                 input_done <= 1'b1;
                 cnt        <= 2'd0;
+                in_ready_q <= 1'b0;
               end else begin
-                cnt <= next_cnt;
+                cnt        <= next_cnt;
+                in_ready_q <= (next_rows_written < row_limit);
               end
             end else begin
-              wr_word_col <= wr_word_col + 4'd1;
+              wr_word_col <= next_wr_word_col;
               cnt         <= next_cnt;
+              in_ready_q  <= can_write_row && !next_do_flush;
             end
+          end else begin
+            in_ready_q <= can_write_row && !do_flush;
           end
         end
 
         default: begin
-          state <= ST_IDLE;
+          state      <= ST_IDLE;
+          in_ready_q <= 1'b0;
         end
       endcase
     end

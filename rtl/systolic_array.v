@@ -133,9 +133,10 @@ module systolic_array (
                         (drain_pair_sel == 2'd1) ? drain_v[3] :
                         (drain_pair_sel == 2'd2) ? drain_v[5] : drain_v[7];
 
-  // Tap PE(3,7) output (valid_v[(3+1)*8+7], last_mac_v[39]), 4 cycles earlier
-  // than PE(7,7). With ctrl_top's 1-cycle registered launch, Row-0 drain begins
-  // at P+19 and shift_up #1 fires at P+22, 1 cycle after PE(7,7) captures at P+21.
-  assign tile_drain_ready = valid_v[39] & last_mac_v[39];
+  // Tap PE(4,7) output (valid_v[(4+1)*8+7], last_mac_v[47]), 3 cycles earlier
+  // than PE(7,7)'s Stage-1 finish (4 cycles earlier than PE(7,7)'s Stage-2
+  // drain_reg capture at P+22). With ctrl_top's 1-cycle registered launch,
+  // Row-0 drain begins at P+20 and shift_up #1 fires at P+23 (1 cyc after P+22).
+  assign tile_drain_ready = valid_v[47] & last_mac_v[47];
 
 endmodule

@@ -17,13 +17,14 @@
 //
 // Port 1 (read-only, driven by pixel_serializer, frozen when en == 0):
 //   - Active-low csb1 = ~(en & rd_en) idles Port 1 during stalls & unused cycles.
-//   - 1-entry dout1 skid register per macro captures the 1-cycle-latency returning
-//     word on the stall 0->1 edge (only when a read was issued on the prior cycle,
-//     preventing X-capture) and replays it on the 1->0 resume cycle while Port 1
-//     simultaneously fetches the waiting next address.
+//   - Dedicated posedge capture register (`cap_*`, fanout=1 on OpenRAM falling-edge
+//     `dout1`) decouples the half-cycle macro boundary from downstream muxes,
+//     followed by a 1-entry full-cycle skid register (`skid_*`) for 2-cycle-latency
+//     elastic back-pressure without X-capture (Guthaus et al., OpenRAM ICCAD '16;
+//     Genc et al., Gemmini arXiv:1911.09925).
 //
-// Verilog-2005 compliant. Flip-flops: 1 (stall_d) + 3 (rd_d1) + 3 (skid_vld)
-//                                     + 96 (3 x 32b skid data) = 103 FFs.
+// Verilog-2005 compliant. Flip-flops: 12 (rd_d1/s1_vld/s2_vld/skid_vld x 3)
+//                                     + 96 (3 x 32b cap) + 96 (3 x 32b skid) = 204 FFs.
 
 `timescale 1ns/1ps
 
@@ -129,60 +130,87 @@ module sram_subsystem (
   );
 
   // --------------------------------------------------------------------------
-  // 1-Entry Port-1 dout1 Back-Pressure Skid Registers (103 FFs total)
+  // Dedicated Port-1 Posedge Capture + Full-Cycle Skid Registers (204 FFs total)
+  //   - raw_dout1_* drives ONLY cap_* (zero combinational muxes on half-cycle path).
+  //   - rd_d1_* tracks physical SRAM reads (unconditional) so cap_* always captures
+  //     returning words even on en 1->0.
+  //   - s1_vld / s2_vld track pipeline-aligned valid words so skid_* saves unconsumed
+  //     cap_* on stall without clobbering or capturing X.
   // --------------------------------------------------------------------------
-  reg        stall_d;
-  reg        rd_d1_b0, rd_d1_b1, rd_d1_ker;
+  reg        rd_d1_b0,    rd_d1_b1,    rd_d1_ker;
+  reg        s1_vld_b0,   s1_vld_b1,   s1_vld_ker;
+  reg        s2_vld_b0,   s2_vld_b1,   s2_vld_ker;
   reg        skid_vld_b0, skid_vld_b1, skid_vld_ker;
-  reg [31:0] skid_b0, skid_b1, skid_ker;
+  reg [31:0] cap_b0,      cap_b1,      cap_ker;
+  reg [31:0] skid_b0,     skid_b1,     skid_ker;
 
-  assign img_dout_b0 = skid_vld_b0  ? skid_b0  : raw_dout1_b0;
-  assign img_dout_b1 = skid_vld_b1  ? skid_b1  : raw_dout1_b1;
-  assign ker_dout    = skid_vld_ker ? skid_ker : raw_dout1_ker;
+  assign img_dout_b0 = skid_vld_b0  ? skid_b0  : cap_b0;
+  assign img_dout_b1 = skid_vld_b1  ? skid_b1  : cap_b1;
+  assign ker_dout    = skid_vld_ker ? skid_ker : cap_ker;
 
   always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      stall_d      <= 1'b0;
       rd_d1_b0     <= 1'b0;
       rd_d1_b1     <= 1'b0;
       rd_d1_ker    <= 1'b0;
+      s1_vld_b0    <= 1'b0;
+      s1_vld_b1    <= 1'b0;
+      s1_vld_ker   <= 1'b0;
+      s2_vld_b0    <= 1'b0;
+      s2_vld_b1    <= 1'b0;
+      s2_vld_ker   <= 1'b0;
       skid_vld_b0  <= 1'b0;
       skid_vld_b1  <= 1'b0;
       skid_vld_ker <= 1'b0;
     end else if (job_clear) begin
-      stall_d      <= 1'b0;
       rd_d1_b0     <= 1'b0;
       rd_d1_b1     <= 1'b0;
       rd_d1_ker    <= 1'b0;
+      s1_vld_b0    <= 1'b0;
+      s1_vld_b1    <= 1'b0;
+      s1_vld_ker   <= 1'b0;
+      s2_vld_b0    <= 1'b0;
+      s2_vld_b1    <= 1'b0;
+      s2_vld_ker   <= 1'b0;
       skid_vld_b0  <= 1'b0;
       skid_vld_b1  <= 1'b0;
       skid_vld_ker <= 1'b0;
     end else begin
-      stall_d <= ~en;
+      // Track physical Port-1 reads issued on this edge (unconditional)
+      rd_d1_b0  <= en & img_rd_en_b0;
+      rd_d1_b1  <= en & img_rd_en_b1;
+      rd_d1_ker <= en & ker_rd_en;
 
       if (en) begin
-        // Pipeline advances: consume live or skid word, track newly issued reads.
-        rd_d1_b0     <= img_rd_en_b0;
-        rd_d1_b1     <= img_rd_en_b1;
-        rd_d1_ker    <= ker_rd_en;
+        // Pipeline advances: consume skid or cap, advance valid pipeline
+        s2_vld_b0    <= s1_vld_b0;
+        s2_vld_b1    <= s1_vld_b1;
+        s2_vld_ker   <= s1_vld_ker;
+        s1_vld_b0    <= img_rd_en_b0;
+        s1_vld_b1    <= img_rd_en_b1;
+        s1_vld_ker   <= ker_rd_en;
         skid_vld_b0  <= 1'b0;
         skid_vld_b1  <= 1'b0;
         skid_vld_ker <= 1'b0;
-      end else if (!stall_d) begin
-        // Rising edge of stall (0->1): latch returning dout1 valid flags.
-        if (rd_d1_b0)  skid_vld_b0  <= 1'b1;
-        if (rd_d1_b1)  skid_vld_b1  <= 1'b1;
-        if (rd_d1_ker) skid_vld_ker <= 1'b1;
+      end else begin
+        // Stalled while an in-flight read lands in cap_*: save unconsumed cap_* to skid_*
+        if (rd_d1_b0  && s2_vld_b0)  skid_vld_b0  <= 1'b1;
+        if (rd_d1_b1  && s2_vld_b1)  skid_vld_b1  <= 1'b1;
+        if (rd_d1_ker && s2_vld_ker) skid_vld_ker <= 1'b1;
       end
     end
   end
 
-  // Pure datapath skid payloads (no async reset, no job_clear): always qualified by skid_vld_*
+  // Pure datapath capture & skid payloads (no async reset; gated by valid flags)
   always @(posedge clk) begin
-    if (!en && !stall_d) begin
-      if (rd_d1_b0)  skid_b0  <= raw_dout1_b0;
-      if (rd_d1_b1)  skid_b1  <= raw_dout1_b1;
-      if (rd_d1_ker) skid_ker <= raw_dout1_ker;
+    if (rd_d1_b0)  cap_b0  <= raw_dout1_b0;
+    if (rd_d1_b1)  cap_b1  <= raw_dout1_b1;
+    if (rd_d1_ker) cap_ker <= raw_dout1_ker;
+
+    if (!en) begin
+      if (rd_d1_b0  && s2_vld_b0)  skid_b0  <= cap_b0;
+      if (rd_d1_b1  && s2_vld_b1)  skid_b1  <= cap_b1;
+      if (rd_d1_ker && s2_vld_ker) skid_ker <= cap_ker;
     end
   end
 

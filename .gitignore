@@ -1,0 +1,9 @@
+# Local helper scripts & LibreLane run artifacts
+scripts/digest_run.py
+scripts/GS
+docs/run_history.csv
+config/runs/
+runs/
+*.vvp
+*.vcd
+*.out
