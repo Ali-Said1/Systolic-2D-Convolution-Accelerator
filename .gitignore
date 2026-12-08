@@ -2,6 +2,7 @@
 scripts/digest_run.py
 scripts/GS
 docs/run_history.csv
+docs/opt6_vs_opt8_walkthrough.md
 config/runs/
 runs/
 *.vvp
