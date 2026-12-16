@@ -244,6 +244,42 @@ module conv_accel (
   );
 
   // --------------------------------------------------------------------------
+  // 5b. 1-Stage Drain-to-Rescaler Pipeline Register (breaks 4:1 mux -> 12x8 mul)
+  // --------------------------------------------------------------------------
+  reg [23:0] drain_pair_a_q;
+  reg [23:0] drain_pair_b_q;
+  reg        drain_valid_q;
+  reg        drain_last_q;
+  reg        col_valid_a_q;
+  reg        col_valid_b_q;
+
+  always @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      drain_valid_q <= 1'b0;
+      drain_last_q  <= 1'b0;
+      col_valid_a_q <= 1'b0;
+      col_valid_b_q <= 1'b0;
+    end else if (job_clear) begin
+      drain_valid_q <= 1'b0;
+      drain_last_q  <= 1'b0;
+      col_valid_a_q <= 1'b0;
+      col_valid_b_q <= 1'b0;
+    end else if (en) begin
+      drain_valid_q <= drain_valid;
+      drain_last_q  <= drain_last;
+      col_valid_a_q <= col_valid_a;
+      col_valid_b_q <= col_valid_b;
+    end
+  end
+
+  always @(posedge clk) begin
+    if (en && drain_valid) begin
+      drain_pair_a_q <= drain_pair_a;
+      drain_pair_b_q <= drain_pair_b;
+    end
+  end
+
+  // --------------------------------------------------------------------------
   // 6. Dual 2-Stage 33-Bit Output Rescalers (2 pixels/cycle)
   // --------------------------------------------------------------------------
   output_rescaler u_rescaler_a (
@@ -251,12 +287,12 @@ module conv_accel (
     .rst_n         (rst_n),
     .en            (en),
     .job_clear     (job_clear),
-    .valid_in      (drain_valid),
-    .acc_in        (drain_pair_a),
+    .valid_in      (drain_valid_q),
+    .acc_in        (drain_pair_a_q),
     .cfg_m         (cfg_m_r),
     .cfg_s         (cfg_s_r),
-    .last_in       (drain_last),
-    .col_valid_in  (col_valid_a),
+    .last_in       (drain_last_q),
+    .col_valid_in  (col_valid_a_q),
     .valid_out     (px0_valid),
     .px_out        (px0_data),
     .last_out      (px_last),
@@ -268,12 +304,12 @@ module conv_accel (
     .rst_n         (rst_n),
     .en            (en),
     .job_clear     (job_clear),
-    .valid_in      (drain_valid),
-    .acc_in        (drain_pair_b),
+    .valid_in      (drain_valid_q),
+    .acc_in        (drain_pair_b_q),
     .cfg_m         (cfg_m_r),
     .cfg_s         (cfg_s_r),
     .last_in       (1'b0),
-    .col_valid_in  (col_valid_b),
+    .col_valid_in  (col_valid_b_q),
     .valid_out     (px1_valid),
     .px_out        (px1_data),
     .last_out      (),

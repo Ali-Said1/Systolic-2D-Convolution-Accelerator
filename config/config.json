@@ -12,7 +12,7 @@
     "dir::../rtl/conv_accel.v"
   ],
   "CLOCK_PORT": "clk",
-  "CLOCK_PERIOD": 16.0,
+  "CLOCK_PERIOD": 14.5,
   "SYNTH_STRATEGY": "AREA 2",
   "PRIMARY_GDSII_STREAMOUT_TOOL": "klayout",
   "MAGIC_DRC_MAGLEFS": [
@@ -32,14 +32,16 @@
     "min_ff_n40C_1v95",
     "max_ff_n40C_1v95"
   ],
-  "PL_RESIZER_HOLD_SLACK_MARGIN": 0.015,
-  "GRT_RESIZER_HOLD_SLACK_MARGIN": 0.04,
+  "PL_RESIZER_HOLD_SLACK_MARGIN": 0.03,
+  "GRT_RESIZER_HOLD_SLACK_MARGIN": 0.06,
   "RUN_POST_GRT_DESIGN_REPAIR": true,
+  "GRT_DESIGN_REPAIR_MAX_SLEW_PCT": 15,
+  "GRT_DESIGN_REPAIR_MAX_CAP_PCT": 15,
   "RUN_POST_GRT_RESIZER_TIMING": true,
   "IO_PIN_ORDER_CFG": "dir::pin_order.cfg",
   "FP_SIZING": "absolute",
   "DIE_AREA": [0, 0, 1760, 1190],
-  "PL_TARGET_DENSITY_PCT": 50,
+  "PL_TARGET_DENSITY_PCT": 52,
   "GPL_CELL_PADDING": 2,
   "DPL_CELL_PADDING": 2,
   "FP_MACRO_HORIZONTAL_HALO": 15,
@@ -74,16 +76,16 @@
       },
       "instances": {
         "u_sram_subsystem.u_img_bank0": {
-          "location": [55, 730],
-          "orientation": "N"
+          "location": [55, 690],
+          "orientation": "S"
         },
         "u_sram_subsystem.u_img_bank1": {
-          "location": [640, 730],
-          "orientation": "N"
+          "location": [640, 690],
+          "orientation": "S"
         },
         "u_sram_subsystem.u_ker_sram": {
-          "location": [1225, 730],
-          "orientation": "N"
+          "location": [1225, 690],
+          "orientation": "S"
         }
       }
     }
