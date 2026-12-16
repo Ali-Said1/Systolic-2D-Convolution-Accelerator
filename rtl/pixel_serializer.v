@@ -1,10 +1,13 @@
-// pixel_serializer.v - 4-Beat Staggered Pixel Serializer & Kernel Weight Unpacker
+// pixel_serializer.v - Lightweight Mirrored W+E Row-Buffer Serializer
 //
-// Reads dual-bank circular Image SRAM (2 words/cyc over 4 beats) and Kernel SRAM
-// (1 word every 4 active weights) with 2-cycle SRAM read latency (aligned to
-// sram_subsystem's posedge capture register). Builds the 1-cycle/row west-edge
-// pixel stagger inside 8x4B shift + 6x4B holding registers and emits synchronized
-// scalar weights (w_byte, w_valid, w_last_mac) to the 14-stage north skew chain.
+// Reads dual-bank circular Image SRAM (8 beats/krow, 2 words/beat) into a
+// single hazard-free 16-word (64B) row buffer buf0..buf15, then feeds eight
+// 8-byte chained shift registers (sr_w0..7 <- sr_e0..7) at the 32-bit word
+// level (no 64B 19:1 byte crossbar) with T_krow = 4 * ceil((K + 3) / 4).
+// Emits synchronized scalar weights to the isolated 6-stage north skew chains.
+//
+// Registered one-hot emit/return control eliminates binary comparator/wrap
+// glitch decoding and reconvergent select paths on sr_w4..6 / sr_e4..6.
 //
 // Verilog-2005 compliant.
 
@@ -19,6 +22,7 @@ module pixel_serializer (
   input  wire        tile_start,
   input  wire [5:0]  tile_row0,
   output wire        tile_ready,
+  output wire        zbuf_ready,
   output wire        busy,
   output wire        img_rd_en_b0,
   output wire [7:0]  img_rd_addr_b0,
@@ -29,29 +33,40 @@ module pixel_serializer (
   output wire        ker_rd_en,
   output wire [7:0]  ker_rd_addr,
   input  wire [31:0] ker_dout,
-  output wire [63:0] px_bus,
+  output wire [63:0] px_west_bus,
+  output wire [63:0] px_east_bus,
   output reg  [7:0]  w_byte,
   output reg         w_valid,
   output reg         w_last_mac
 );
 
-  // Image fetch FSM & group counters
+  // Fetch & emit FSM state
   reg        fetching;
   reg [5:0]  cur_row0;
   reg [4:0]  k_i;
-  reg [2:0]  g;
-  reg [1:0]  beat;
-  reg [3:0]  tail_cnt;
+  reg [4:0]  f_cyc;
+  reg        zbuf_ready_q;
+
+  reg        emit_active;
+  reg [3:0]  emit_b_oh;
+  reg [4:0]  emit_g_oh;
+  reg [4:0]  g_hi_oh;
+  reg        hi_reload_en_q;
+  reg [2:0]  tail_cnt;
 
   // 2-cycle aligned SRAM return metadata (matches sram_subsystem posedge capture)
-  reg        ret_v1,    ret_v2;
-  reg [1:0]  ret_beat1, ret_beat2;
-  reg        ret_swap1, ret_swap2;
+  reg        ret_v1;
+  reg [2:0]  ret_b1;
+  reg [7:0]  ret_we_oh;
 
-  // 8x4B pixel shift registers + 6x4B staggered holding registers
-  reg [31:0] sr0, sr1, sr2, sr3, sr4, sr5, sr6, sr7;
-  reg [31:0] hold1, hold3, hold4, hold5, hold6, hold7;
-  reg        hold1_vld, hold3_vld, hold4_vld, hold5_vld, hold6_vld, hold7_vld;
+  // Single 16-word (64B) row buffer + 8x8B chained shift registers
+  reg [31:0] buf0,  buf1,  buf2,  buf3;
+  reg [31:0] buf4,  buf5,  buf6,  buf7;
+  reg [31:0] buf8,  buf9,  buf10, buf11;
+  reg [31:0] buf12, buf13, buf14, buf15;
+
+  reg [31:0] sr_w0, sr_w1, sr_w2, sr_w3, sr_w4, sr_w5, sr_w6, sr_w7;
+  reg [31:0] sr_e0, sr_e1, sr_e2, sr_e3, sr_e4, sr_e5, sr_e6, sr_e7;
 
   // Kernel unpacker state (2-cycle SRAM read latency)
   reg        ker_prime_d1;
@@ -63,12 +78,22 @@ module pixel_serializer (
   reg [7:0]  w_idx;
   reg [31:0] w_word_reg;
 
-  // Derived tile geometry: G = ceil((K + 7) / 4) = (K + 10) >> 2, T_krow = 4 * G
-  wire [5:0] k_plus_10  = {1'b0, cfg_k} + 6'd10;
-  wire [2:0] num_groups = k_plus_10[4:2];
+  // Derived tile geometry: G = ceil((K + 3) / 4) = (K + 6) >> 2, T_krow = 4 * G
+  wire [5:0] k_plus_6   = {1'b0, cfg_k} + 6'd6;
+  wire [2:0] num_groups = k_plus_6[4:2];
   wire [4:0] k_minus_1  = cfg_k - 5'd1;
-  wire [2:0] g_minus_1  = num_groups - 3'd1;
   wire [4:0] t_krow_m1  = {num_groups, 2'b00} - 5'd1;
+  wire [4:0] t_krow_m2  = {num_groups, 2'b00} - 5'd2;
+
+  reg [4:0] g_last_oh;
+  always @(*) begin
+    case (num_groups)
+      3'd2:    g_last_oh = 5'b00010;
+      3'd3:    g_last_oh = 5'b00100;
+      3'd4:    g_last_oh = 5'b01000;
+      default: g_last_oh = 5'b10000;
+    endcase
+  end
 
   reg [5:0] ker_last_w;
   always @(*) begin
@@ -91,56 +116,33 @@ module pixel_serializer (
     endcase
   end
 
-  wire       is_last_group = (k_i == k_minus_1) && (g == g_minus_1);
+  wire is_last_krow  = (k_i == k_minus_1);
+  wire emit_last_cyc = emit_b_oh[3] && |(emit_g_oh & g_last_oh);
 
-  // Ready when completely idle, or on final fetch beat for zero-bubble handoff
-  assign tile_ready = (!fetching && (tail_cnt == 4'd0)) ||
-                      (fetching && is_last_group && (beat == 2'd1));
-  assign busy       = fetching || (tail_cnt != 4'd0);
+  // Ready when completely idle, or on final cycle of last krow for 0-bubble handoff
+  assign zbuf_ready = zbuf_ready_q;
+  assign busy       = fetching || emit_active || (tail_cnt != 3'd0);
+  assign tile_ready = !busy || zbuf_ready_q;
 
-  // Circular 32-row image address generator
+  // Circular 32-row, 8-beat conflict-free image address generator
   wire [4:0] img_row = cur_row0[4:0] + k_i;
+  wire       f_rd    = fetching && (f_cyc < 5'd8);
 
-  reg [5:0] base_even;
-  always @(*) begin
-    case (beat)
-      2'd2: base_even = 6'd0;
-      2'd3: base_even = 6'd32;
-      2'd0: base_even = 6'd16;
-      2'd1: base_even = 6'd48;
-    endcase
-  end
+  assign img_rd_en_b0   = f_rd;
+  assign img_rd_en_b1   = f_rd;
+  assign img_rd_addr_b0 = {img_row, f_cyc[2:0]};
+  assign img_rd_addr_b1 = {img_row, f_cyc[2:0]};
 
-  wire [5:0] col_even   = base_even + {1'b0, g, 2'b00};
-  wire [5:0] col_odd    = col_even + 6'd8;
-  wire       swap_banks = col_even[3];
-
-  wire [7:0] addr_even  = {img_row, col_even[5:4], col_even[2]};
-  wire [7:0] addr_odd   = {img_row, col_odd[5:4],  col_odd[2]};
-
-  assign img_rd_en_b0   = fetching;
-  assign img_rd_en_b1   = fetching;
-  assign img_rd_addr_b0 = swap_banks ? addr_odd  : addr_even;
-  assign img_rd_addr_b1 = swap_banks ? addr_even : addr_odd;
-
-  wire [31:0] ret_even  = ret_swap2 ? img_dout_b1 : img_dout_b0;
-  wire [31:0] ret_odd   = ret_swap2 ? img_dout_b0 : img_dout_b1;
-
-  // Kernel Port 1 (2-cycle read latency):
-  //   - Prime word 0 on (k_i=0, g=0, beat=2).
-  //   - Prefetch next word 2 cycles before byte 0 is needed, handling both
-  //     intra-row transitions (w_kcyc < K-1, w_idx[1:0]==2) and odd-K row wraps
-  //     where byte 3 sits at w_kcyc==0 of the next row (fire at w_kcyc==T_krow-1).
-  wire       ker_prime_word0   = fetching && (k_i == 5'd0) && (g == 3'd0) && (beat == 2'd2);
-  wire       ker_prefetch_next = w_active && (w_idx[7:2] < ker_last_w) && (
-                                   ((w_kcyc < k_minus_1) && (w_idx[1:0] == 2'd2)) ||
-                                   ((w_kcyc == t_krow_m1) && (w_idx[1:0] == 2'd3))
-                                 );
+  // Kernel Port 1 (2-cycle read latency): prime word 0 at (k_i=0, f_cyc=2)
+  wire ker_prime_word0   = fetching && (k_i == 5'd0) && (f_cyc == 5'd2);
+  wire ker_prefetch_next = w_active && (w_idx[7:2] < ker_last_w) && (
+                             ((w_kcyc < k_minus_1) && (w_idx[1:0] == 2'd2)) ||
+                             ((w_kcyc == t_krow_m1) && (w_idx[1:0] == 2'd3))
+                           );
 
   assign ker_rd_en   = ker_prime_word0 || ker_prefetch_next;
   assign ker_rd_addr = ker_prime_word0 ? 8'd0 : ({2'b00, w_idx[7:2]} + 8'd1);
 
-  // Whenever ker_rd_d2==1 on an active weight beat, w_idx[1:0] is always 2'd0.
   reg [7:0] reg_w_byte;
   always @(*) begin
     case (w_idx[1:0])
@@ -152,149 +154,156 @@ module pixel_serializer (
   end
   wire [7:0] cur_w_byte = ker_rd_d2 ? ker_dout[7:0] : reg_w_byte;
 
-  assign px_bus = {
-    sr7[7:0], sr6[7:0], sr5[7:0], sr4[7:0],
-    sr3[7:0], sr2[7:0], sr1[7:0], sr0[7:0]
+  // Glitch-free explicit one-hot AND-OR word-reload muxes
+  wire [31:0] lo_e0 = ({32{emit_g_oh[0]}} & buf1) | ({32{emit_g_oh[1]}} & buf2) |
+                      ({32{emit_g_oh[2]}} & buf3) | ({32{emit_g_oh[3]}} & buf4) |
+                      ({32{emit_g_oh[4]}} & buf5);
+  wire [31:0] lo_e1 = ({32{emit_g_oh[0]}} & buf3) | ({32{emit_g_oh[1]}} & buf4) |
+                      ({32{emit_g_oh[2]}} & buf5) | ({32{emit_g_oh[3]}} & buf6) |
+                      ({32{emit_g_oh[4]}} & buf7);
+  wire [31:0] lo_e2 = ({32{emit_g_oh[0]}} & buf5) | ({32{emit_g_oh[1]}} & buf6) |
+                      ({32{emit_g_oh[2]}} & buf7) | ({32{emit_g_oh[3]}} & buf8) |
+                      ({32{emit_g_oh[4]}} & buf9);
+  wire [31:0] lo_e3 = ({32{emit_g_oh[0]}} & buf7) | ({32{emit_g_oh[1]}} & buf8) |
+                      ({32{emit_g_oh[2]}} & buf9) | ({32{emit_g_oh[3]}} & buf10) |
+                      ({32{emit_g_oh[4]}} & buf11);
+
+  wire [31:0] hi_e4 = ({32{g_hi_oh[0]}} & buf9)  | ({32{g_hi_oh[1]}} & buf10) |
+                      ({32{g_hi_oh[2]}} & buf11) | ({32{g_hi_oh[3]}} & buf12) |
+                      ({32{g_hi_oh[4]}} & buf13);
+  wire [31:0] hi_e5 = ({32{g_hi_oh[0]}} & buf11) | ({32{g_hi_oh[1]}} & buf12) |
+                      ({32{g_hi_oh[2]}} & buf13) | ({32{g_hi_oh[3]}} & buf14) |
+                      ({32{g_hi_oh[4]}} & buf15);
+  wire [31:0] hi_e6 = ({32{g_hi_oh[0]}} & buf13) | ({32{g_hi_oh[1]}} & buf14) |
+                      ({32{g_hi_oh[2]}} & buf15);
+  wire [31:0] hi_e7 = ({32{g_hi_oh[0]}} & buf15);
+
+  assign px_west_bus = {
+    sr_w7[7:0], sr_w6[7:0], sr_w5[7:0], sr_w4[7:0],
+    sr_w3[7:0], sr_w2[7:0], sr_w1[7:0], sr_w0[7:0]
+  };
+  assign px_east_bus = {
+    sr_e7[7:0], sr_e6[7:0], sr_e5[7:0], sr_e4[7:0],
+    sr_e3[7:0], sr_e2[7:0], sr_e1[7:0], sr_e0[7:0]
   };
 
   always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      fetching     <= 1'b0;
-      k_i          <= 5'd0;
-      g            <= 3'd0;
-      beat         <= 2'd2;
-      tail_cnt     <= 4'd0;
-      ret_v1       <= 1'b0;
-      ret_v2       <= 1'b0;
-      ret_beat1    <= 2'd0;
-      ret_beat2    <= 2'd0;
-      ret_swap1    <= 1'b0;
-      ret_swap2    <= 1'b0;
-      hold1_vld    <= 1'b0;
-      hold3_vld    <= 1'b0;
-      hold4_vld    <= 1'b0;
-      hold5_vld    <= 1'b0;
-      hold6_vld    <= 1'b0;
-      hold7_vld    <= 1'b0;
-      ker_prime_d1 <= 1'b0;
-      ker_rd_d1    <= 1'b0;
-      ker_rd_d2    <= 1'b0;
-      w_active     <= 1'b0;
-      w_ki         <= 5'd0;
-      w_kcyc       <= 5'd0;
-      w_idx        <= 8'd0;
-      w_valid      <= 1'b0;
-      w_last_mac   <= 1'b0;
+      fetching       <= 1'b0;
+      k_i            <= 5'd0;
+      f_cyc          <= 5'd0;
+      zbuf_ready_q   <= 1'b0;
+      emit_active    <= 1'b0;
+      emit_b_oh      <= 4'b0001;
+      emit_g_oh      <= 5'b00001;
+      g_hi_oh        <= 5'b00001;
+      hi_reload_en_q <= 1'b0;
+      tail_cnt       <= 3'd0;
+      ret_v1         <= 1'b0;
+      ret_b1         <= 3'd0;
+      ret_we_oh      <= 8'd0;
+      ker_prime_d1   <= 1'b0;
+      ker_rd_d1      <= 1'b0;
+      ker_rd_d2      <= 1'b0;
+      w_active       <= 1'b0;
+      w_ki           <= 5'd0;
+      w_kcyc         <= 5'd0;
+      w_idx          <= 8'd0;
+      w_valid        <= 1'b0;
+      w_last_mac     <= 1'b0;
     end else if (job_clear) begin
-      fetching     <= 1'b0;
-      k_i          <= 5'd0;
-      g            <= 3'd0;
-      beat         <= 2'd2;
-      tail_cnt     <= 4'd0;
-      ret_v1       <= 1'b0;
-      ret_v2       <= 1'b0;
-      ret_beat1    <= 2'd0;
-      ret_beat2    <= 2'd0;
-      ret_swap1    <= 1'b0;
-      ret_swap2    <= 1'b0;
-      hold1_vld    <= 1'b0;
-      hold3_vld    <= 1'b0;
-      hold4_vld    <= 1'b0;
-      hold5_vld    <= 1'b0;
-      hold6_vld    <= 1'b0;
-      hold7_vld    <= 1'b0;
-      ker_prime_d1 <= 1'b0;
-      ker_rd_d1    <= 1'b0;
-      ker_rd_d2    <= 1'b0;
-      w_active     <= 1'b0;
-      w_ki         <= 5'd0;
-      w_kcyc       <= 5'd0;
-      w_idx        <= 8'd0;
-      w_valid      <= 1'b0;
-      w_last_mac   <= 1'b0;
+      fetching       <= 1'b0;
+      k_i            <= 5'd0;
+      f_cyc          <= 5'd0;
+      zbuf_ready_q   <= 1'b0;
+      emit_active    <= 1'b0;
+      emit_b_oh      <= 4'b0001;
+      emit_g_oh      <= 5'b00001;
+      g_hi_oh        <= 5'b00001;
+      hi_reload_en_q <= 1'b0;
+      tail_cnt       <= 3'd0;
+      ret_v1         <= 1'b0;
+      ret_b1         <= 3'd0;
+      ret_we_oh      <= 8'd0;
+      ker_prime_d1   <= 1'b0;
+      ker_rd_d1      <= 1'b0;
+      ker_rd_d2      <= 1'b0;
+      w_active       <= 1'b0;
+      w_ki           <= 5'd0;
+      w_kcyc         <= 5'd0;
+      w_idx          <= 8'd0;
+      w_valid        <= 1'b0;
+      w_last_mac     <= 1'b0;
     end else if (en) begin
       // ------------------------------------------------------------------
-      // 1. Control valid tokens for staggered reloads (rotated +1 beat for
-      //    2-cycle SRAM capture latency)
+      // 1. Image fetch schedule & 2-stage registered one-hot SRAM return
       // ------------------------------------------------------------------
-      case (beat)
-        2'd0: begin
-          if (ret_v2 && (ret_beat2 == 2'd2)) hold1_vld <= 1'b1;
-          if (hold4_vld)                     hold4_vld <= 1'b0;
-        end
-        2'd1: begin
-          if (hold1_vld)                     hold1_vld <= 1'b0;
-          if (hold5_vld)                     hold5_vld <= 1'b0;
-          if (ret_v2 && (ret_beat2 == 2'd3)) begin
-            hold4_vld <= 1'b1;
-            hold5_vld <= 1'b1;
-          end
-        end
-        2'd2: begin
-          if (ret_v2 && (ret_beat2 == 2'd0)) hold3_vld <= 1'b1;
-          if (hold6_vld)                     hold6_vld <= 1'b0;
-        end
-        2'd3: begin
-          if (hold3_vld)                     hold3_vld <= 1'b0;
-          if (hold7_vld)                     hold7_vld <= 1'b0;
-          if (ret_v2 && (ret_beat2 == 2'd1)) begin
-            hold6_vld <= 1'b1;
-            hold7_vld <= 1'b1;
-          end
-        end
-      endcase
-
-      // ------------------------------------------------------------------
-      // 2. Fetch schedule, 2-stage return metadata, and tail drain
-      // ------------------------------------------------------------------
-      ret_v2    <= ret_v1;
-      ret_beat2 <= ret_beat1;
-      ret_swap2 <= ret_swap1;
+      ret_we_oh <= ret_v1 ? (8'b0000_0001 << ret_b1) : 8'd0;
 
       if (fetching) begin
-        ret_v1    <= 1'b1;
-        ret_beat1 <= beat;
-        ret_swap1 <= swap_banks;
+        ret_v1       <= f_rd;
+        ret_b1       <= f_cyc[2:0];
+        zbuf_ready_q <= is_last_krow && (f_cyc == t_krow_m2);
 
-        if (beat == 2'd1) begin
-          if (is_last_group) begin
-            if (tile_start) begin
-              fetching <= 1'b1;
-              k_i      <= 5'd0;
-              g        <= 3'd0;
-              beat     <= 2'd2;
-              tail_cnt <= 4'd0;
-            end else begin
+        if (f_cyc == t_krow_m1) begin
+          f_cyc <= 5'd0;
+          if (is_last_krow) begin
+            k_i <= 5'd0;
+            if (!tile_start) begin
               fetching <= 1'b0;
-              k_i      <= 5'd0;
-              g        <= 3'd0;
-              beat     <= 2'd2;
-              tail_cnt <= 4'd10;
             end
           end else begin
-            beat <= 2'd2;
-            if (g == g_minus_1) begin
-              g   <= 3'd0;
-              k_i <= k_i + 5'd1;
-            end else begin
-              g   <= g + 3'd1;
-            end
+            k_i <= k_i + 5'd1;
           end
         end else begin
-          beat <= beat + 2'd1;
+          f_cyc <= f_cyc + 5'd1;
         end
       end else begin
-        ret_v1 <= 1'b0;
-        if (tail_cnt != 4'd0) begin
-          tail_cnt <= tail_cnt - 4'd1;
-          beat     <= beat + 2'd1;
-        end
-        if ((tail_cnt == 4'd0) && tile_start) begin
+        ret_v1       <= 1'b0;
+        zbuf_ready_q <= 1'b0;
+        if (!emit_active && (tail_cnt == 3'd0) && tile_start) begin
           fetching <= 1'b1;
           k_i      <= 5'd0;
-          g        <= 3'd0;
-          beat     <= 2'd2;
+          f_cyc    <= 5'd0;
         end
+      end
+
+      // ------------------------------------------------------------------
+      // 2. Registered one-hot emit phase & tail drain for rows 4..7
+      // ------------------------------------------------------------------
+      if (emit_active) begin
+        if (emit_last_cyc) begin
+          emit_b_oh      <= 4'b0001;
+          emit_g_oh      <= 5'b00001;
+          g_hi_oh        <= g_last_oh;
+          hi_reload_en_q <= 1'b1;
+          if (!fetching) begin
+            emit_active <= 1'b0;
+            tail_cnt    <= 3'd4;
+          end
+        end else if (emit_b_oh[3]) begin
+          emit_b_oh      <= 4'b0001;
+          emit_g_oh      <= {emit_g_oh[3:0], 1'b0};
+          g_hi_oh        <= emit_g_oh;
+          hi_reload_en_q <= 1'b1;
+        end else begin
+          emit_b_oh      <= {emit_b_oh[2:0], 1'b0};
+        end
+      end else if (tail_cnt != 3'd0) begin
+        tail_cnt <= tail_cnt - 3'd1;
+        if (tail_cnt == 3'd1) begin
+          emit_b_oh      <= 4'b0001;
+          emit_g_oh      <= 5'b00001;
+          hi_reload_en_q <= 1'b0;
+        end else begin
+          emit_b_oh      <= {emit_b_oh[2:0], 1'b0};
+        end
+      end else if (fetching && (k_i == 5'd0) && (f_cyc == 5'd3)) begin
+        emit_active    <= 1'b1;
+        emit_b_oh      <= 4'b0001;
+        emit_g_oh      <= 5'b00001;
+        g_hi_oh        <= g_last_oh;
+        hi_reload_en_q <= 1'b0;
       end
 
       // ------------------------------------------------------------------
@@ -338,55 +347,71 @@ module pixel_serializer (
     end
   end
 
-  // Pure datapath registers (no async reset, no job_clear): qualified by
-  // w_valid, hold*_vld, ret_v2, and systolic valid_v tokens.
+  // Pure datapath registers (no async reset, no job_clear)
   always @(posedge clk) begin
     if (en) begin
-      sr0 <= {8'd0, sr0[31:8]};
-      sr1 <= {8'd0, sr1[31:8]};
-      sr2 <= {8'd0, sr2[31:8]};
-      sr3 <= {8'd0, sr3[31:8]};
-      sr4 <= {8'd0, sr4[31:8]};
-      sr5 <= {8'd0, sr5[31:8]};
-      sr6 <= {8'd0, sr6[31:8]};
-      sr7 <= {8'd0, sr7[31:8]};
+      // 1. Write 2 words/beat into single 16-word row buffer (registered 1-hot enables)
+      if (ret_we_oh[0]) begin buf0  <= img_dout_b0; buf2  <= img_dout_b1; end
+      if (ret_we_oh[1]) begin buf1  <= img_dout_b0; buf3  <= img_dout_b1; end
+      if (ret_we_oh[2]) begin buf4  <= img_dout_b0; buf6  <= img_dout_b1; end
+      if (ret_we_oh[3]) begin buf5  <= img_dout_b0; buf7  <= img_dout_b1; end
+      if (ret_we_oh[4]) begin buf8  <= img_dout_b0; buf10 <= img_dout_b1; end
+      if (ret_we_oh[5]) begin buf9  <= img_dout_b0; buf11 <= img_dout_b1; end
+      if (ret_we_oh[6]) begin buf12 <= img_dout_b0; buf14 <= img_dout_b1; end
+      if (ret_we_oh[7]) begin buf13 <= img_dout_b0; buf15 <= img_dout_b1; end
 
-      case (beat)
-        2'd0: begin
-          if (ret_v2 && (ret_beat2 == 2'd2)) begin
-            sr0   <= ret_even;
-            hold1 <= ret_odd;
-          end
-          if (hold4_vld) sr4 <= hold4;
-        end
-        2'd1: begin
-          if (hold1_vld) sr1 <= hold1;
-          if (hold5_vld) sr5 <= hold5;
-          if (ret_v2 && (ret_beat2 == 2'd3)) begin
-            hold4 <= ret_even;
-            hold5 <= ret_odd;
-          end
-        end
-        2'd2: begin
-          if (ret_v2 && (ret_beat2 == 2'd0)) begin
-            sr2   <= ret_even;
-            hold3 <= ret_odd;
-          end
-          if (hold6_vld) sr6 <= hold6;
-        end
-        2'd3: begin
-          if (hold3_vld) sr3 <= hold3;
-          if (hold7_vld) sr7 <= hold7;
-          if (ret_v2 && (ret_beat2 == 2'd1)) begin
-            hold6 <= ret_even;
-            hold7 <= ret_odd;
-          end
-        end
-      endcase
+      // 2. Default byte shift across all 8 rows (chained sr_e -> sr_w)
+      sr_w0 <= {sr_e0[7:0], sr_w0[31:8]}; sr_e0 <= {8'd0, sr_e0[31:8]};
+      sr_w1 <= {sr_e1[7:0], sr_w1[31:8]}; sr_e1 <= {8'd0, sr_e1[31:8]};
+      sr_w2 <= {sr_e2[7:0], sr_w2[31:8]}; sr_e2 <= {8'd0, sr_e2[31:8]};
+      sr_w3 <= {sr_e3[7:0], sr_w3[31:8]}; sr_e3 <= {8'd0, sr_e3[31:8]};
+      sr_w4 <= {sr_e4[7:0], sr_w4[31:8]}; sr_e4 <= {8'd0, sr_e4[31:8]};
+      sr_w5 <= {sr_e5[7:0], sr_w5[31:8]}; sr_e5 <= {8'd0, sr_e5[31:8]};
+      sr_w6 <= {sr_e6[7:0], sr_w6[31:8]}; sr_e6 <= {8'd0, sr_e6[31:8]};
+      sr_w7 <= {sr_e7[7:0], sr_w7[31:8]}; sr_e7 <= {8'd0, sr_e7[31:8]};
 
-      if (fetching && (beat == 2'd1) && is_last_group && tile_start) begin
-        cur_row0 <= tile_row0;
-      end else if (!fetching && (tail_cnt == 4'd0) && tile_start) begin
+      // 3. Word-level reloads for rows r = 0..3
+      if (emit_active) begin
+        if (emit_b_oh[0]) begin
+          if (emit_g_oh[0]) sr_w0 <= buf0;
+          sr_e0 <= lo_e0;
+        end
+        if (emit_b_oh[1]) begin
+          if (emit_g_oh[0]) sr_w1 <= buf2;
+          sr_e1 <= lo_e1;
+        end
+        if (emit_b_oh[2]) begin
+          if (emit_g_oh[0]) sr_w2 <= buf4;
+          sr_e2 <= lo_e2;
+        end
+        if (emit_b_oh[3]) begin
+          if (emit_g_oh[0]) sr_w3 <= buf6;
+          sr_e3 <= lo_e3;
+        end
+      end
+
+      // 4. Word-level reloads for rows r = 4..7
+      if (hi_reload_en_q) begin
+        if (emit_b_oh[0]) begin
+          if (g_hi_oh[0]) sr_w4 <= buf8;
+          sr_e4 <= hi_e4;
+        end
+        if (emit_b_oh[1]) begin
+          if (g_hi_oh[0]) sr_w5 <= buf10;
+          sr_e5 <= hi_e5;
+        end
+        if (emit_b_oh[2]) begin
+          if (g_hi_oh[0]) sr_w6 <= buf12;
+          sr_e6 <= hi_e6;
+        end
+        if (emit_b_oh[3]) begin
+          if (g_hi_oh[0]) sr_w7 <= buf14;
+          sr_e7 <= hi_e7;
+        end
+      end
+
+      // 5. Latch tile base row & unpack kernel byte
+      if ((zbuf_ready_q || !busy) && tile_start) begin
         cur_row0 <= tile_row0;
       end
 
@@ -396,12 +421,8 @@ module pixel_serializer (
 
       if (ker_prime_d1) begin
         w_byte <= 8'd0;
-      end else if (w_active) begin
-        if (w_kcyc < cfg_k) begin
-          w_byte <= cur_w_byte;
-        end else begin
-          w_byte <= 8'd0;
-        end
+      end else if (w_active && (w_kcyc < cfg_k)) begin
+        w_byte <= cur_w_byte;
       end else begin
         w_byte <= 8'd0;
       end

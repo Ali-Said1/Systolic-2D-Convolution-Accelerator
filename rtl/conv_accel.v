@@ -4,8 +4,8 @@
 //   - ctrl_top         : Job FSM, Tile Launcher, and Shadow-Drain Sequencer
 //   - input_aligner    : Kernel/Image router & 3-byte residual row-aligner
 //   - sram_subsystem   : 3x 1KB Sky130 OpenRAM macros + Port-1 dout1 skids
-//   - pixel_serializer : 4-beat staggered 32B pixel serializer + weight unpacker
-//   - systolic_array   : 8x8 Output-Stationary PE grid + 14-stage weight skew
+//   - pixel_serializer : Word-level mirrored W+E serializer + weight unpacker
+//   - systolic_array   : Mirrored W+E 8x8 OS PE grid + isolated 6-stage skews
 //   - output_rescaler  : Dual 2-stage 33-bit round-half-up rescalers (2 px/cyc)
 //   - output_packer    : Continuous OOB-masked 0/1/2-px packer + global_stall
 //
@@ -78,7 +78,9 @@ module conv_accel (
   wire        tile_start;
   wire [5:0]  tile_row0;
   wire        tile_ready;
-  wire [63:0] px_bus;
+  wire        ser_zbuf_ready;
+  wire [63:0] px_west_bus;
+  wire [63:0] px_east_bus;
   wire [7:0]  w_byte;
   wire        w_valid;
   wire        w_last_mac;
@@ -129,6 +131,7 @@ module conv_accel (
     .row0_cur         (row0_cur),
     .compute_active   (compute_active),
     .tile_ready       (tile_ready),
+    .ser_zbuf_ready   (ser_zbuf_ready),
     .w_last_mac       (w_last_mac),
     .tile_start       (tile_start),
     .tile_row0        (tile_row0),
@@ -208,6 +211,7 @@ module conv_accel (
     .tile_start     (tile_start),
     .tile_row0      (tile_row0),
     .tile_ready     (tile_ready),
+    .zbuf_ready     (ser_zbuf_ready),
     .busy           (),
     .img_rd_en_b0   (img_rd_en_b0),
     .img_rd_addr_b0 (img_rd_addr_b0),
@@ -218,7 +222,8 @@ module conv_accel (
     .ker_rd_en      (ker_rd_en),
     .ker_rd_addr    (ker_rd_addr),
     .ker_dout       (ker_dout),
-    .px_bus         (px_bus),
+    .px_west_bus    (px_west_bus),
+    .px_east_bus    (px_east_bus),
     .w_byte         (w_byte),
     .w_valid        (w_valid),
     .w_last_mac     (w_last_mac)
@@ -232,7 +237,8 @@ module conv_accel (
     .rst_n            (rst_n),
     .en               (en),
     .job_clear        (job_clear),
-    .px_bus           (px_bus),
+    .px_west_bus      (px_west_bus),
+    .px_east_bus      (px_east_bus),
     .w_byte           (w_byte),
     .w_valid          (w_valid),
     .w_last_mac       (w_last_mac),

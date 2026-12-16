@@ -13,9 +13,11 @@
 //
 // Port 0 (write-only, driven by input_aligner, active even during global_stall):
 //   - Active-low csb0/web0 idle-gated when no write is active.
+//   - clk0 gated via sky130_fd_sc_hd__dlclkp_4 (GATE = ~csb0) under SYNTHESIS/__librelane__.
 //   - Active-high wmask0[3:0] passed directly.
 //
 // Port 1 (read-only, driven by pixel_serializer, frozen when en == 0):
+//   - clk1 stays un-gated to preserve the critical setup path.
 //   - Active-low csb1 = ~(en & rd_en) idles Port 1 during stalls & unused cycles.
 //   - Dedicated posedge capture register (`cap_*`, fanout=1 on OpenRAM falling-edge
 //     `dout1`) decouples the half-cycle macro boundary from downstream muxes,
@@ -27,6 +29,13 @@
 //                                     + 96 (3 x 32b cap) + 96 (3 x 32b skid) = 204 FFs.
 
 `timescale 1ns/1ps
+
+`ifdef SYNTHESIS
+  `define SRAM_USE_PDK_ICG
+`endif
+`ifdef __librelane__
+  `define SRAM_USE_PDK_ICG
+`endif
 
 module sram_subsystem (
   input  wire        clk,             // System clock, rising edge
@@ -85,10 +94,54 @@ module sram_subsystem (
   wire [31:0] raw_dout1_ker;
 
   // --------------------------------------------------------------------------
+  // Write-Port clk0 Integrated Clock Gating (clk1 remains un-gated)
+  // --------------------------------------------------------------------------
+  wire b0_clk0;
+  wire b1_clk0;
+  wire k_clk0;
+
+`ifdef SRAM_USE_PDK_ICG
+  sky130_fd_sc_hd__dlclkp_4 u_icg_b0_clk0 (
+    .CLK  (clk),
+    .GATE (b0_wr_act),
+    .GCLK (b0_clk0)
+  );
+  sky130_fd_sc_hd__dlclkp_4 u_icg_b1_clk0 (
+    .CLK  (clk),
+    .GATE (b1_wr_act),
+    .GCLK (b1_clk0)
+  );
+  sky130_fd_sc_hd__dlclkp_4 u_icg_k_clk0 (
+    .CLK  (clk),
+    .GATE (k_wr_act),
+    .GCLK (k_clk0)
+  );
+`else
+  reg b0_wr_lat;
+  reg b1_wr_lat;
+  reg k_wr_lat;
+  initial begin
+    b0_wr_lat = 1'b0;
+    b1_wr_lat = 1'b0;
+    k_wr_lat  = 1'b0;
+  end
+  always @(clk or b0_wr_act or b1_wr_act or k_wr_act) begin
+    if (!clk) begin
+      b0_wr_lat <= b0_wr_act;
+      b1_wr_lat <= b1_wr_act;
+      k_wr_lat  <= k_wr_act;
+    end
+  end
+  assign b0_clk0 = clk & b0_wr_lat;
+  assign b1_clk0 = clk & b1_wr_lat;
+  assign k_clk0  = clk & k_wr_lat;
+`endif
+
+  // --------------------------------------------------------------------------
   // 3x 1 KB Sky130 PDK SRAM Macros (256 x 32, 1rw1r)
   // --------------------------------------------------------------------------
   sky130_sram_1kbyte_1rw1r_32x256_8 u_img_bank0 (
-    .clk0   (clk),
+    .clk0   (b0_clk0),
     .csb0   (b0_csb0),
     .web0   (b0_web0),
     .wmask0 (img_wr_wmask),
@@ -102,7 +155,7 @@ module sram_subsystem (
   );
 
   sky130_sram_1kbyte_1rw1r_32x256_8 u_img_bank1 (
-    .clk0   (clk),
+    .clk0   (b1_clk0),
     .csb0   (b1_csb0),
     .web0   (b1_web0),
     .wmask0 (img_wr_wmask),
@@ -116,7 +169,7 @@ module sram_subsystem (
   );
 
   sky130_sram_1kbyte_1rw1r_32x256_8 u_ker_sram (
-    .clk0   (clk),
+    .clk0   (k_clk0),
     .csb0   (k_csb0),
     .web0   (k_web0),
     .wmask0 (ker_wr_wmask),
@@ -215,3 +268,4 @@ module sram_subsystem (
   end
 
 endmodule
+`undef SRAM_USE_PDK_ICG
