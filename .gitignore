@@ -1,8 +1,12 @@
 # Local helper scripts & LibreLane run artifacts
 scripts/digest_run.py
 scripts/GS
+scripts/opt13_rtl_clean.patch
+scripts/run_opt*.sh
+scripts/run_power_and_gls_opt13.sh
 docs/run_history.csv
 docs/opt6_vs_opt8_walkthrough.md
+docs/design_review.md
 config/runs/
 runs/
 *.vvp
