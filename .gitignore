@@ -12,3 +12,5 @@ runs/
 *.vvp
 *.vcd
 *.out
+scripts/run_*.sh
+scripts/__pycache__/

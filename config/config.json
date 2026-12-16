@@ -78,18 +78,29 @@
       },
       "instances": {
         "u_sram_subsystem.u_img_bank0": {
-          "location": [55, 690],
+          "location": [
+            55,
+            690
+          ],
           "orientation": "S"
         },
         "u_sram_subsystem.u_img_bank1": {
-          "location": [640, 690],
+          "location": [
+            640,
+            690
+          ],
           "orientation": "S"
         },
         "u_sram_subsystem.u_ker_sram": {
-          "location": [1225, 690],
+          "location": [
+            1225,
+            690
+          ],
           "orientation": "S"
         }
       }
     }
-  }
+  },
+  "SYNTH_CLOCKGATE_MIN_WIDTH": 72,
+  "SYNTH_CLOCKGATE_POSEDGE_ICG": "sky130_fd_sc_hd__dlclkp_4/GATE/CLK/GCLK"
 }
