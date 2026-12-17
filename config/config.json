@@ -12,9 +12,9 @@
     "dir::../rtl/conv_accel.v"
   ],
   "CLOCK_PORT": "clk",
-  "CLOCK_PERIOD": 15.0,
+  "CLOCK_PERIOD": 14.0,
   "SYNTH_STRATEGY": "AREA 2",
-  "SYNTH_CLOCKGATE_MIN_WIDTH": 48,
+  "SYNTH_CLOCKGATE_MIN_WIDTH": 24,
   "SYNTH_CLOCKGATE_POSEDGE_ICG": "sky130_fd_sc_hd__dlclkp_4/GATE/CLK/GCLK",
   "PRIMARY_GDSII_STREAMOUT_TOOL": "klayout",
   "MAGIC_DRC_MAGLEFS": [
@@ -29,21 +29,28 @@
   "MAX_FANOUT_CONSTRAINT": 16,
   "RSZ_CORNERS": [
     "nom_tt_025C_1v80",
-    "min_tt_025C_1v80",
-    "max_tt_025C_1v80",
+    "nom_ss_100C_1v60",
+    "max_ss_100C_1v60",
+    "min_ss_100C_1v60",
+    "nom_ff_n40C_1v95",
     "min_ff_n40C_1v95",
     "max_ff_n40C_1v95"
   ],
-  "PL_RESIZER_HOLD_SLACK_MARGIN": 0.05,
-  "GRT_RESIZER_HOLD_SLACK_MARGIN": 0.10,
+  "PL_RESIZER_HOLD_SLACK_MARGIN": 0.15,
+  "GRT_RESIZER_HOLD_SLACK_MARGIN": 0.2,
   "RUN_POST_GRT_DESIGN_REPAIR": true,
-  "GRT_DESIGN_REPAIR_MAX_SLEW_PCT": 15,
-  "GRT_DESIGN_REPAIR_MAX_CAP_PCT": 15,
+  "GRT_DESIGN_REPAIR_MAX_SLEW_PCT": 20,
+  "GRT_DESIGN_REPAIR_MAX_CAP_PCT": 20,
   "RUN_POST_GRT_RESIZER_TIMING": true,
   "IO_PIN_ORDER_CFG": "dir::pin_order.cfg",
   "FP_SIZING": "absolute",
-  "DIE_AREA": [0, 0, 1760, 1190],
-  "PL_TARGET_DENSITY_PCT": 55,
+  "DIE_AREA": [
+    0,
+    0,
+    1600,
+    1380
+  ],
+  "PL_TARGET_DENSITY_PCT": 42,
   "GPL_CELL_PADDING": 2,
   "DPL_CELL_PADDING": 2,
   "FP_MACRO_HORIZONTAL_HALO": 15,
@@ -55,7 +62,7 @@
   "DRT_ANTENNA_REPAIR_ITERS": 10,
   "DRT_ANTENNA_REPAIR_MARGIN": 20,
   "PDN_MACRO_CONNECTIONS": [
-    "u_sram_subsystem\\.u_(img_bank0|img_bank1|ker_sram)$ VPWR VGND vccd1 vssd1"
+    "u_sram_subsystem\\.u_(img_bank0|img_bank1)$ VPWR VGND vccd1 vssd1"
   ],
   "MACROS": {
     "sky130_sram_1kbyte_1rw1r_32x256_8": {
@@ -79,28 +86,25 @@
       "instances": {
         "u_sram_subsystem.u_img_bank0": {
           "location": [
-            55,
-            690
+            100,
+            900
           ],
           "orientation": "S"
         },
         "u_sram_subsystem.u_img_bank1": {
           "location": [
-            640,
-            690
-          ],
-          "orientation": "S"
-        },
-        "u_sram_subsystem.u_ker_sram": {
-          "location": [
-            1225,
-            690
+            1020,
+            900
           ],
           "orientation": "S"
         }
       }
     }
   },
-  "SYNTH_CLOCKGATE_MIN_WIDTH": 72,
-  "SYNTH_CLOCKGATE_POSEDGE_ICG": "sky130_fd_sc_hd__dlclkp_4/GATE/CLK/GCLK"
+  "CTS_MAX_CAP": 0.15,
+  "CTS_CLK_MAX_WIRE_LENGTH": 500,
+  "PL_RESIZER_HOLD_MAX_BUFFER_PCT": 60,
+  "GRT_RESIZER_HOLD_MAX_BUFFER_PCT": 60,
+  "DRT_THREADS": 12,
+  "KLAYOUT_XOR_THREADS": 12
 }

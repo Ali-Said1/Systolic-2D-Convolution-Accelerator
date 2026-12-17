@@ -1,12 +1,13 @@
 // ctrl_top.v - Top-Level Job Manager & Compute/Drain Sequencer (CMPG307)
 //
-// Coordinates the 1x64 Output-Stationary convolution pipeline per IMPLEMENTATION_PLAN.pdf:
+// Coordinates the 1x64 Output-Stationary convolution pipeline with 24-row circular
+// dual-bank SRAM (2x 1KB OpenRAM macros):
 //   1. Job Manager: resets safely (ready=0 while !rst_n), asserts ready=1 in ST_IDLE,
 //      samples (N, K, M, s) on start && ready, pulses job_start/job_clear, and returns
 //      to ST_IDLE after done_in from output_packer.
 //   2. Compute/Fetch Sequencer: tracks rows_written from input_aligner, launches
 //      row-tiles 0..O-1 onto pixel_serializer as soon as rows_written >= row0 + K,
-//      and maintains active_row0 (row0_cur) for the 32-row circular buffer guard.
+//      and maintains active_row0 (row0_cur) + next_fetch_row0_mod24 (0..23).
 //   3. Drain & Hazard Guard: latches per-job hazard thresholds and zero-bubble flag
 //      at job start so cfg_k_q/cfg_o_m1 LUTs do not toggle mid-job.
 //   4. Row-0 Drain Sequencer: triggered by tile_drain_ready (gated by en), steps
@@ -53,7 +54,7 @@ module ctrl_top (
   input  wire       ser_zbuf_ready,
   input  wire       w_last_mac,
   output wire       tile_start,
-  output wire [5:0] tile_row0,
+  output wire [4:0] tile_row0_mod24,
 
   // systolic_array drain interface
   input  wire       tile_drain_ready,
@@ -81,10 +82,11 @@ module ctrl_top (
 
   // Fetch sequencer state
   reg [5:0] next_fetch_row0;
+  reg [4:0] next_fetch_row0_mod24;
   reg [5:0] active_row0;
   reg       fetch_done;
 
-  // Shadow drain hazard countdown (13 + 4*R, max 41 en-cycles from w_last_mac, paired with PE(4,3) tap)
+  // Shadow drain hazard countdown (13 + 4*R, max 41 en-cycles from w_last_mac)
   reg [5:0] drain_rem_cyc;
 
   // Row-0 drain sequencer state: drain_beat = {drain_row[2:0], drain_pair_sel[1:0]}
@@ -121,10 +123,10 @@ module ctrl_top (
   wire       rows_available = (rows_written >= needed_rows);
   wire       drain_safe     = ser_zbuf_ready ? zero_bubble_ok_q : (drain_rem_cyc < cyc_thresh_idle_q);
 
-  assign tile_start = (state == ST_RUN) && !fetch_done && tile_ready &&
-                      rows_available && drain_safe;
-  assign tile_row0  = next_fetch_row0;
-  assign row0_cur   = active_row0;
+  assign tile_start      = (state == ST_RUN) && !fetch_done && tile_ready &&
+                           rows_available && drain_safe;
+  assign tile_row0_mod24 = next_fetch_row0_mod24;
+  assign row0_cur        = active_row0;
 
   // Drain outputs to systolic_array & output_rescaler
   wire [5:0] cur_col_a        = {drain_beat, 1'b0};
@@ -135,8 +137,6 @@ module ctrl_top (
   wire       is_drain_end     = is_row_last_beat;
 
   assign drain_pair_sel  = drain_beat[1:0];
-  // Early per-row termination: stop shifting once the last in-bounds pair is
-  // drained on every row (eliminates wasted OOB shift_up pulses on rows 0..O-2).
   assign shift_up        = drain_active && (drain_beat[1:0] == 2'd3) && !is_row_last_beat;
   assign res_valid_in    = drain_active;
   assign res_last_in     = drain_active && is_last_beat;
@@ -176,7 +176,6 @@ module ctrl_top (
             drain_active   <= 1'b0;
             drain_rem_cyc  <= 6'd0;
           end else if (en) begin
-            // 1. Tile fetch launcher control
             if (tile_start) begin
               compute_active <= 1'b1;
               if (next_fetch_row0 == cfg_o_m1) begin
@@ -184,14 +183,12 @@ module ctrl_top (
               end
             end
 
-            // 2. Shadow drain_reg hazard countdown (13 + 4*R en-cycles from w_last_mac)
             if (w_last_mac) begin
               drain_rem_cyc <= drain_guard_cyc_q;
             end else if (drain_rem_cyc != 6'd0) begin
               drain_rem_cyc <= drain_rem_cyc - 6'd1;
             end
 
-            // 3. Row-0 upward drain sequencer control
             if (drain_active) begin
               if (is_drain_end) begin
                 drain_active <= 1'b0;
@@ -212,22 +209,24 @@ module ctrl_top (
   // Config & counter datapath FFs (no async reset; written on ST_IDLE && start before use)
   always @(posedge clk) begin
     if ((state == ST_IDLE) && start) begin
-      cfg_k_q           <= cfg_kernel_size;
-      cfg_m_q           <= cfg_scale;
-      cfg_s_q           <= cfg_shift;
-      cfg_o_m1          <= init_o_m1;
-      cyc_thresh_idle_q <= init_cyc_thresh_idle;
-      drain_guard_cyc_q <= init_drain_guard_cyc;
-      zero_bubble_ok_q  <= init_zero_bubble_ok;
-      next_fetch_row0   <= 6'd0;
-      active_row0       <= 6'd0;
-      drain_row_idx     <= 6'd0;
-      drain_beat        <= 5'd0;
+      cfg_k_q               <= cfg_kernel_size;
+      cfg_m_q               <= cfg_scale;
+      cfg_s_q               <= cfg_shift;
+      cfg_o_m1              <= init_o_m1;
+      cyc_thresh_idle_q     <= init_cyc_thresh_idle;
+      drain_guard_cyc_q     <= init_drain_guard_cyc;
+      zero_bubble_ok_q      <= init_zero_bubble_ok;
+      next_fetch_row0       <= 6'd0;
+      next_fetch_row0_mod24 <= 5'd0;
+      active_row0           <= 6'd0;
+      drain_row_idx         <= 6'd0;
+      drain_beat            <= 5'd0;
     end else if ((state == ST_RUN) && !done_in && en) begin
       if (tile_start) begin
         active_row0 <= next_fetch_row0;
         if (next_fetch_row0 != cfg_o_m1) begin
-          next_fetch_row0 <= next_fetch_row0 + 6'd1;
+          next_fetch_row0       <= next_fetch_row0 + 6'd1;
+          next_fetch_row0_mod24 <= (next_fetch_row0_mod24 == 5'd23) ? 5'd0 : (next_fetch_row0_mod24 + 5'd1);
         end
       end
 

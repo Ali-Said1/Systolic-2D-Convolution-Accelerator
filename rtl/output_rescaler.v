@@ -1,17 +1,14 @@
-// output_rescaler.v - 2-Stage Pipelined Output Rescaler (CMPG307)
+// output_rescaler.v - 3-Stage Pipelined Output Rescaler (CMPG307)
 //
 // Computes: out = min(round(acc * M / 2^s), 255), with exact halves (.5) rounding up.
 //
-// Pipeline stages (gated by en = ~global_stall, control cleared by !rst_n or job_clear):
+// 3-Stage pipeline (breaks Stage-2 combine+barrel-shift+round path from depth 51 -> ~32):
 //   Stage 1: Split 24x8 unsigned multiply (two parallel 12x8 partial products)
-//            -> 20-bit prod_lo_q, 20-bit prod_hi_q (+ s_s1, valid_s1, last_s1, col_valid_s1)
-//   Stage 2: 20-bit combine + shift-first 8-bit round-half-up + saturation to 255
-//            -> 8-bit px_out (+ valid_out, last_out, col_valid_out).
+//            -> prod_lo_q[19:0], prod_hi_q[19:0], s_s1[4:0]
+//   Stage 2: 20-bit combine -> prod_full_q[31:0], s_s2[4:0]
+//   Stage 3: Shift-first 8-bit round-half-up + saturation to 255 -> px_out[7:0]
 //
-// Verilog-2005 compliant. Control tokens & output port use async active-low reset;
-// pipeline datapath FFs (prod_lo_q, prod_hi_q, s_s1) are qualified by valid_s1 &
-// col_valid_s1 and omit !rst_n / job_clear to allow compact dfxtp/edfxtp mapping.
-// Flip-flops: 40 (prod_lo_q/hi_q) + 5 (s_s1) + 8 (px_out) + 6 (tokens) = 59.
+// Verilog-2005 compliant.
 
 `timescale 1ns/1ps
 
@@ -49,11 +46,22 @@ module output_rescaler (
   wire [19:0] prod_hi_d = acc_in[23:12] * cfg_m;
 
   // ------------------------------------------------------------------
-  // Stage 2: 20-bit combine + shift-first 8-bit round-half-up + saturate
+  // Stage 2: 20-bit combine -> 32-bit exact product
   // ------------------------------------------------------------------
+  reg [31:0] prod_full_q;
+  reg [4:0]  s_s2;
+  reg        valid_s2;
+  reg        last_s2;
+  reg        col_valid_s2;
+
+  wire        active_s1 = valid_s1 & col_valid_s1;
   wire [19:0] sum_hi    = prod_hi_q + {12'd0, prod_lo_q[19:12]};
   wire [31:0] prod_full = {sum_hi, prod_lo_q[11:0]};
-  wire [32:0] pre_round = {prod_full, 1'b0} >> s_s1;
+
+  // ------------------------------------------------------------------
+  // Stage 3: Shift-first 8-bit round-half-up + saturation to 255
+  // ------------------------------------------------------------------
+  wire [32:0] pre_round = {prod_full_q, 1'b0} >> s_s2;
   wire        sat       = (|pre_round[32:9]) | (&pre_round[8:0]);
   wire [7:0]  px_sat    = sat ? 8'd255 : (pre_round[8:1] + {7'd0, pre_round[0]});
 
@@ -62,6 +70,9 @@ module output_rescaler (
       valid_s1      <= 1'b0;
       last_s1       <= 1'b0;
       col_valid_s1  <= 1'b0;
+      valid_s2      <= 1'b0;
+      last_s2       <= 1'b0;
+      col_valid_s2  <= 1'b0;
       px_out        <= 8'd0;
       valid_out     <= 1'b0;
       last_out      <= 1'b0;
@@ -70,6 +81,9 @@ module output_rescaler (
       valid_s1      <= 1'b0;
       last_s1       <= 1'b0;
       col_valid_s1  <= 1'b0;
+      valid_s2      <= 1'b0;
+      last_s2       <= 1'b0;
+      col_valid_s2  <= 1'b0;
       px_out        <= 8'd0;
       valid_out     <= 1'b0;
       last_out      <= 1'b0;
@@ -78,10 +92,13 @@ module output_rescaler (
       valid_s1      <= valid_in;
       last_s1       <= last_in;
       col_valid_s1  <= col_valid_in;
-      valid_out     <= valid_s1;
-      last_out      <= last_s1;
-      col_valid_out <= col_valid_s1;
-      if (valid_s1 && col_valid_s1) begin
+      valid_s2      <= valid_s1;
+      last_s2       <= last_s1;
+      col_valid_s2  <= col_valid_s1;
+      valid_out     <= valid_s2;
+      last_out      <= last_s2;
+      col_valid_out <= col_valid_s2;
+      if (valid_s2 && col_valid_s2) begin
         px_out <= px_sat;
       end
     end
@@ -93,7 +110,10 @@ module output_rescaler (
       prod_hi_q <= prod_hi_d;
       s_s1      <= cfg_s;
     end
+    if (en && active_s1) begin
+      prod_full_q <= prod_full;
+      s_s2        <= s_s1;
+    end
   end
 
 endmodule
-

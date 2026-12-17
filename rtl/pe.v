@@ -4,8 +4,12 @@
 // (exact for worst-case K=16: 256 * 255 * 255 = 16,646,400 < 2^24 - 1).
 // Forwards pixels east, weights/tokens south (1 hop/cycle, no broadcast),
 // and snapshots acc into a 24-bit shadow drain_reg on last_mac_in for
-// shift-up draining out of Row 0. Total flip-flops per PE: 66
-// (26 control/acc FFs with !rst_n + job_clear; 40 datapath FFs without reset).
+// shift-up draining out of Row 0.
+//
+// Low-power enhancements (grounded in MaskPE / Eyeriss operand isolation):
+//   - Operand isolation on w_in (gated to 0 when valid_in==0) eliminates idle
+//     8x8 multiplier switching during bubble/load/drain cycles.
+//   - prod_q (16 FFs) gated by (en & valid_in) for fine-grained ICG eligibility.
 
 `timescale 1ns/1ps
 
@@ -36,11 +40,14 @@ module pe (
   reg        valid_p;    // Stage-1 pipelined valid token for Stage-2 MAC
   reg        last_mac_p; // Stage-1 pipelined last_mac token for Stage-2 MAC
 
-  // Stage 1: 8x8 unsigned multiply; Stage 2: 24-bit accumulate.
-  wire [15:0] prod_d;
-  wire [23:0] mac_sum;
-  assign prod_d  = px_in * w_in;
-  assign mac_sum = acc + {8'd0, prod_q};
+  // Stage 1: operand-isolated 8x8 unsigned multiply; Stage 2: 24-bit accumulate.
+`ifdef NO_PE_OP_ISOLATION
+  wire [7:0]  w_eff = w_in;
+`else
+  wire [7:0]  w_eff = valid_in ? w_in : 8'd0;
+`endif
+  wire [15:0] prod_d  = px_in * w_eff;
+  wire [23:0] mac_sum = acc + {8'd0, prod_q};
 
   assign drain_out = drain_reg;
 
@@ -79,7 +86,10 @@ module pe (
     if (en) begin
       px_out <= px_in;
       w_out  <= w_in;
-      prod_q <= prod_d;
+
+      if (valid_in) begin
+        prod_q <= prod_d;
+      end
 
       // Independent of valid_p so overlapped shift_up is never suppressed.
       if (valid_p && last_mac_p) begin

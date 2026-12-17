@@ -1,10 +1,11 @@
 // input_aligner.v - Kernel/Image Input Router & 3-Byte Residual Row-Aligner
 //
 // Receives continuous 32-bit packed words from the external stream:
-//   1. First ceil(K^2/4) words -> Kernel SRAM Port 0 (csb0=0, web0=0, wmask0=4'b1111).
+//   1. First ceil(K^2/4) words -> Mirrored Kernel region (addr 192..255 in both banks).
 //   2. Remaining ceil(N^2/4) words -> 3-byte residual staging aligner (24 data FFs),
 //      which aligns every image row to col 0 and writes 32-bit words into Bank 0
-//      (col[3]==0) and Bank 1 (col[3]==1) at addr = {row[4:0], col[5:4], col[2]}.
+//      (col[3]==0) and Bank 1 (col[3]==1) at addr = {wr_row_mod24[4:0], col[5:4], col[2]}
+//      (addr 0..191 = 24-row circular image buffer).
 //
 // Key features:
 //   - 15-entry LUT for ker_last_w avoids a runtime 5x5 multiplier + subtractor.
@@ -12,9 +13,10 @@
 //     prevent OpenRAM X-propagation in Gate-Level Simulation (GLS).
 //   - 1-cycle flush stall (in_ready=0) drains buffered residuals at mid-word row
 //     wraps and EOF tail; 0 flush stalls when N % 4 == 0 (e.g. N=16, 64).
-//   - 32-row circular guard freezes in_ready=0 when rows_written - eff_row0 >= 31.
+//   - 24-row circular guard freezes in_ready=0 when rows_written - eff_row0 >= 23
+//     (max K=16 needs at most 16 active rows -> 7-row write-ahead cushion, 0 stalls).
 //
-// Total flip-flops: 58 (24 residual data + 34 FSM/counter/config).
+// Verilog-2005 compliant.
 
 `timescale 1ns/1ps
 
@@ -50,6 +52,7 @@ module input_aligner (
   reg [5:0] cfg_n_m1;       // N - 1 in [15..63], latched at job_start
   reg [5:0] ker_last_w;     // ceil(K^2 / 4) - 1, latched at job_start
   reg [5:0] ker_cnt;
+  reg [4:0] wr_row_mod24;   // 0..23 circular row index (addr 0..191 in each 1KB bank)
 
   // Word-aligned column counter (wr_col = {1'b0, wr_word_col, 2'b00}) + 3B residual
   reg [3:0] wr_word_col;
@@ -80,9 +83,9 @@ module input_aligner (
     endcase
   end
 
-  // Circular 32-row buffer guard (no unsigned wrap)
+  // Circular 24-row buffer guard (no unsigned wrap; guarantees rows_written - eff_row0 <= 23)
   wire [6:0] eff_row0      = compute_active ? {1'b0, row0_cur} : 7'd0;
-  wire [6:0] row_limit     = eff_row0 + 7'd31;
+  wire [6:0] row_limit     = eff_row0 + 7'd23;
   wire       can_write_row = (rows_written < row_limit);
 
   // Image write geometry & 7-byte aligner window
@@ -198,7 +201,7 @@ module input_aligner (
 
         img_wr_en    = do_write;
         img_wr_bank  = wr_word_col[1];
-        img_wr_addr  = {rows_written[4:0], wr_word_col[3:2], wr_word_col[0]};
+        img_wr_addr  = {wr_row_mod24, wr_word_col[3:2], wr_word_col[0]};
         // Zero-fill upper unused bytes with 4'b1111 so OpenRAM words never retain X in GLS.
         img_wr_wmask = do_write ? 4'b1111 : 4'b0000;
 
@@ -221,6 +224,7 @@ module input_aligner (
       ker_cnt      <= 6'd0;
       wr_word_col  <= 4'd0;
       rows_written <= 7'd0;
+      wr_row_mod24 <= 5'd0;
       cnt          <= 2'd0;
       input_done   <= 1'b0;
       in_ready_q   <= 1'b0;
@@ -229,6 +233,7 @@ module input_aligner (
       ker_cnt      <= 6'd0;
       wr_word_col  <= 4'd0;
       rows_written <= 7'd0;
+      wr_row_mod24 <= 5'd0;
       cnt          <= 2'd0;
       input_done   <= 1'b0;
       in_ready_q   <= 1'b1;
@@ -251,6 +256,7 @@ module input_aligner (
             if (is_row_last) begin
               wr_word_col  <= 4'd0;
               rows_written <= next_rows_written;
+              wr_row_mod24 <= (wr_row_mod24 == 5'd23) ? 5'd0 : (wr_row_mod24 + 5'd1);
               if (rows_written[5:0] == cfg_n_m1) begin
                 state      <= ST_IDLE;
                 input_done <= 1'b1;

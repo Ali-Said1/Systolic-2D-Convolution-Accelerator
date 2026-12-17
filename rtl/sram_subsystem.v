@@ -1,32 +1,26 @@
-// sram_subsystem.v - 3x 1KB Sky130 OpenRAM Wrapper & Port-1 Skid Registers
+// sram_subsystem.v - 2x 1KB Sky130 OpenRAM Unified Dual-Bank Subsystem (CMPG307)
 //
-// Instantiates three 256x32 (1 KB) 1rw1r PDK SRAM macros (3 KB total Base):
-//   1. u_img_bank0 : 32-row circular Image Bank 0 (col[3] == 0)
-//   2. u_img_bank1 : 32-row circular Image Bank 1 (col[3] == 1)
-//   3. u_ker_sram  : Kernel weight memory (up to 16x16 = 64 words, addr 0..63)
+// Instantiates ONLY TWO 256x32 (1 KB) 1rw1r PDK SRAM macros (2 KB total, -0.191 mm^2):
+//   1. u_img_bank0 : addr 0..191 = 24-row circular Image Bank 0 (col[3] == 0)
+//                    addr 192..255 = Mirrored Kernel weights (up to 16x16 = 64 words)
+//   2. u_img_bank1 : addr 0..191 = 24-row circular Image Bank 1 (col[3] == 1)
+//                    addr 192..255 = Mirrored Kernel weights (identical copy)
 //
-// Macro choice: sky130_sram_1kbyte_1rw1r_32x256_8 (vs sram_1rw1r_32_256_8_sky130)
-//   - Half the .lib internal clock power (9.59 vs 19.03 pJ/edge on clk0 & clk1)
-//   - Faster access/setup (0.339 vs 0.449 ns; 0.103 vs 0.165 ns)
-//   - Native Sky130 vccd1/vssd1 power pins & clean .lib (no phantom wmask1 bus)
-//   - Safe T_HOLD=1 ns in Verilog model (avoids zero-delay dout1=32'bx race)
+// Zero-stall conflict-free kernel reading:
+//   - During ST_KER, ker_wr_en writes each kernel word simultaneously to BOTH banks
+//     at addr 192..255 via Port 0.
+//   - During ST_IMG / compute, image writes target at most one bank per cycle
+//     (b0_img_wr and b1_img_wr are mutually exclusive). Whenever pixel_serializer
+//     reads a kernel word (en & ker_rd_en), Port 0 of whichever bank is NOT writing
+//     an image word services the kernel read with 0 stalls!
+//   - Port 1 on both banks remains 100% dedicated to dual-bank image reads.
 //
-// Port 0 (write-only, driven by input_aligner, active even during global_stall):
-//   - Active-low csb0/web0 idle-gated when no write is active.
-//   - clk0 gated via sky130_fd_sc_hd__dlclkp_4 (GATE = ~csb0) under SYNTHESIS/__librelane__.
-//   - Active-high wmask0[3:0] passed directly.
+// Low-power clock gating:
+//   - OpenRAM .lib assigns 9.59 pJ/edge (19.18 pJ/cycle) to clk0 and clk1 even when
+//     csb=1. Gating clk0 (per bank) and clk1 (shared across both banks, disableable
+//     with -DNO_SRAM_CLK1_ICG for A/B sweeps) slashes SRAM clock power.
 //
-// Port 1 (read-only, driven by pixel_serializer, frozen when en == 0):
-//   - clk1 stays un-gated to preserve the critical setup path.
-//   - Active-low csb1 = ~(en & rd_en) idles Port 1 during stalls & unused cycles.
-//   - Dedicated posedge capture register (`cap_*`, fanout=1 on OpenRAM falling-edge
-//     `dout1`) decouples the half-cycle macro boundary from downstream muxes,
-//     followed by a 1-entry full-cycle skid register (`skid_*`) for 2-cycle-latency
-//     elastic back-pressure without X-capture (Guthaus et al., OpenRAM ICCAD '16;
-//     Genc et al., Gemmini arXiv:1911.09925).
-//
-// Verilog-2005 compliant. Flip-flops: 12 (rd_d1/s1_vld/s2_vld/skid_vld x 3)
-//                                     + 96 (3 x 32b cap) + 96 (3 x 32b skid) = 204 FFs.
+// Verilog-2005 compliant.
 
 `timescale 1ns/1ps
 
@@ -43,20 +37,20 @@ module sram_subsystem (
   input  wire        en,              // Global pipeline enable (~global_stall)
   input  wire        job_clear,       // Synchronous clear of skid state between jobs
 
-  // Port 0: Kernel write (from input_aligner, active-HIGH)
+  // Port 0: Kernel write (from input_aligner, active-HIGH; addr in 0..63)
   input  wire        ker_wr_en,
   input  wire [7:0]  ker_wr_addr,
   input  wire [31:0] ker_wr_data,
   input  wire [3:0]  ker_wr_wmask,
 
-  // Port 0: Image write (from input_aligner, active-HIGH)
+  // Port 0: Image write (from input_aligner, active-HIGH; addr in 0..191)
   input  wire        img_wr_en,
   input  wire        img_wr_bank,     // 0 -> Bank 0 (col[3]==0), 1 -> Bank 1 (col[3]==1)
   input  wire [7:0]  img_wr_addr,
   input  wire [31:0] img_wr_data,
   input  wire [3:0]  img_wr_wmask,
 
-  // Port 1: Image dual-bank read (to/from pixel_serializer, active-HIGH)
+  // Port 1: Image dual-bank read (to/from pixel_serializer, active-HIGH; addr in 0..191)
   input  wire        img_rd_en_b0,
   input  wire [7:0]  img_rd_addr_b0,
   input  wire        img_rd_en_b1,
@@ -64,91 +58,121 @@ module sram_subsystem (
   output wire [31:0] img_dout_b0,
   output wire [31:0] img_dout_b1,
 
-  // Port 1: Kernel read (to/from pixel_serializer, active-HIGH)
+  // Port 0 shared: Kernel read (to/from pixel_serializer, active-HIGH; addr in 0..63)
   input  wire        ker_rd_en,
   input  wire [7:0]  ker_rd_addr,
   output wire [31:0] ker_dout
 );
 
   // --------------------------------------------------------------------------
-  // Active-LOW macro control signals (idle-gated to cut dynamic power & avoid
-  // spurious OpenRAM simultaneous-access warnings)
+  // Conflict-free Port-0 arbitration (Image write vs Mirrored Kernel read)
   // --------------------------------------------------------------------------
-  wire b0_wr_act = img_wr_en & ~img_wr_bank;
-  wire b1_wr_act = img_wr_en &  img_wr_bank;
-  wire k_wr_act  = ker_wr_en;
+  wire b0_img_wr = img_wr_en & ~img_wr_bank;
+  wire b1_img_wr = img_wr_en &  img_wr_bank;
+  wire k_rd_act  = en & ker_rd_en;
 
-  wire b0_csb0 = ~b0_wr_act;
-  wire b0_web0 = ~b0_wr_act;
-  wire b1_csb0 = ~b1_wr_act;
+  // b0_img_wr and b1_img_wr are mutually exclusive; ker_wr_en only fires in ST_KER
+  wire b0_ker_rd = k_rd_act & ~b0_img_wr;
+  wire b1_ker_rd = k_rd_act &  b0_img_wr;
+
+  wire b0_wr_act = ker_wr_en | b0_img_wr;
+  wire b1_wr_act = ker_wr_en | b1_img_wr;
+
+  wire b0_p0_act = b0_wr_act | b0_ker_rd;
+  wire b1_p0_act = b1_wr_act | b1_ker_rd;
+
+  wire b0_csb0 = ~b0_p0_act;
+  wire b0_web0 = ~b0_wr_act; // 0 = write, 1 = read
+  wire b1_csb0 = ~b1_p0_act;
   wire b1_web0 = ~b1_wr_act;
-  wire k_csb0  = ~k_wr_act;
-  wire k_web0  = ~k_wr_act;
 
-  wire b0_csb1 = ~(en & img_rd_en_b0);
-  wire b1_csb1 = ~(en & img_rd_en_b1);
-  wire k_csb1  = ~(en & ker_rd_en);
+  wire [7:0]  b0_addr0  = ker_wr_en ? {2'b11, ker_wr_addr[5:0]} :
+                          b0_img_wr ? img_wr_addr :
+                                      {2'b11, ker_rd_addr[5:0]};
+  wire [7:0]  b1_addr0  = ker_wr_en ? {2'b11, ker_wr_addr[5:0]} :
+                          b1_img_wr ? img_wr_addr :
+                                      {2'b11, ker_rd_addr[5:0]};
+  wire [31:0] b0_din0   = ker_wr_en ? ker_wr_data  : img_wr_data;
+  wire [31:0] b1_din0   = ker_wr_en ? ker_wr_data  : img_wr_data;
+  wire [3:0]  b0_wmask0 = ker_wr_en ? ker_wr_wmask : img_wr_wmask;
+  wire [3:0]  b1_wmask0 = ker_wr_en ? ker_wr_wmask : img_wr_wmask;
 
+  // Port 1: Dedicated dual-bank image reads
+  wire b0_rd_act = en & img_rd_en_b0;
+  wire b1_rd_act = en & img_rd_en_b1;
+  wire b0_csb1   = ~b0_rd_act;
+  wire b1_csb1   = ~b1_rd_act;
+
+  wire [31:0] raw_dout0_b0;
+  wire [31:0] raw_dout0_b1;
   wire [31:0] raw_dout1_b0;
   wire [31:0] raw_dout1_b1;
-  wire [31:0] raw_dout1_ker;
 
   // --------------------------------------------------------------------------
-  // Write-Port clk0 Integrated Clock Gating (clk1 remains un-gated)
+  // Integrated Clock Gating for Port 0 (clk0) and Port 1 (clk1)
   // --------------------------------------------------------------------------
   wire b0_clk0;
   wire b1_clk0;
-  wire k_clk0;
+  wire img_clk1;
+  wire img_rd_any = b0_rd_act | b1_rd_act;
 
 `ifdef SRAM_USE_PDK_ICG
   sky130_fd_sc_hd__dlclkp_4 u_icg_b0_clk0 (
     .CLK  (clk),
-    .GATE (b0_wr_act),
+    .GATE (b0_p0_act),
     .GCLK (b0_clk0)
   );
   sky130_fd_sc_hd__dlclkp_4 u_icg_b1_clk0 (
     .CLK  (clk),
-    .GATE (b1_wr_act),
+    .GATE (b1_p0_act),
     .GCLK (b1_clk0)
   );
-  sky130_fd_sc_hd__dlclkp_4 u_icg_k_clk0 (
-    .CLK  (clk),
-    .GATE (k_wr_act),
-    .GCLK (k_clk0)
-  );
+  `ifdef NO_SRAM_CLK1_ICG
+    assign img_clk1 = clk;
+  `else
+    sky130_fd_sc_hd__dlclkp_4 u_icg_img_clk1 (
+      .CLK  (clk),
+      .GATE (img_rd_any),
+      .GCLK (img_clk1)
+    );
+  `endif
 `else
-  reg b0_wr_lat;
-  reg b1_wr_lat;
-  reg k_wr_lat;
+  reg b0_p0_lat;
+  reg b1_p0_lat;
+  reg img_p1_lat;
   initial begin
-    b0_wr_lat = 1'b0;
-    b1_wr_lat = 1'b0;
-    k_wr_lat  = 1'b0;
+    b0_p0_lat  = 1'b0;
+    b1_p0_lat  = 1'b0;
+    img_p1_lat = 1'b0;
   end
-  always @(clk or b0_wr_act or b1_wr_act or k_wr_act) begin
+  always @(clk or b0_p0_act or b1_p0_act or img_rd_any) begin
     if (!clk) begin
-      b0_wr_lat <= b0_wr_act;
-      b1_wr_lat <= b1_wr_act;
-      k_wr_lat  <= k_wr_act;
+      b0_p0_lat  <= b0_p0_act;
+      b1_p0_lat  <= b1_p0_act;
+      img_p1_lat <= img_rd_any;
     end
   end
-  assign b0_clk0 = clk & b0_wr_lat;
-  assign b1_clk0 = clk & b1_wr_lat;
-  assign k_clk0  = clk & k_wr_lat;
+  assign b0_clk0 = clk & b0_p0_lat;
+  assign b1_clk0 = clk & b1_p0_lat;
+  `ifdef NO_SRAM_CLK1_ICG
+    assign img_clk1 = clk;
+  `else
+    assign img_clk1 = clk & img_p1_lat;
+  `endif
 `endif
 
   // --------------------------------------------------------------------------
-  // 3x 1 KB Sky130 PDK SRAM Macros (256 x 32, 1rw1r)
+  // 2x 1 KB Sky130 PDK SRAM Macros (256 x 32, 1rw1r) - 2 KB Total
   // --------------------------------------------------------------------------
   sky130_sram_1kbyte_1rw1r_32x256_8 u_img_bank0 (
     .clk0   (b0_clk0),
     .csb0   (b0_csb0),
     .web0   (b0_web0),
-    .wmask0 (img_wr_wmask),
-    .addr0  (img_wr_addr),
-    .din0   (img_wr_data),
-    .dout0  (),
-    .clk1   (clk),
+    .wmask0 (b0_wmask0),
+    .addr0  (b0_addr0),
+    .din0   (b0_din0),
+    .dout0  (raw_dout0_b0),
+    .clk1   (img_clk1),
     .csb1   (b0_csb1),
     .addr1  (img_rd_addr_b0),
     .dout1  (raw_dout1_b0)
@@ -158,39 +182,21 @@ module sram_subsystem (
     .clk0   (b1_clk0),
     .csb0   (b1_csb0),
     .web0   (b1_web0),
-    .wmask0 (img_wr_wmask),
-    .addr0  (img_wr_addr),
-    .din0   (img_wr_data),
-    .dout0  (),
-    .clk1   (clk),
+    .wmask0 (b1_wmask0),
+    .addr0  (b1_addr0),
+    .din0   (b1_din0),
+    .dout0  (raw_dout0_b1),
+    .clk1   (img_clk1),
     .csb1   (b1_csb1),
     .addr1  (img_rd_addr_b1),
     .dout1  (raw_dout1_b1)
   );
 
-  sky130_sram_1kbyte_1rw1r_32x256_8 u_ker_sram (
-    .clk0   (k_clk0),
-    .csb0   (k_csb0),
-    .web0   (k_web0),
-    .wmask0 (ker_wr_wmask),
-    .addr0  (ker_wr_addr),
-    .din0   (ker_wr_data),
-    .dout0  (),
-    .clk1   (clk),
-    .csb1   (k_csb1),
-    .addr1  (ker_rd_addr),
-    .dout1  (raw_dout1_ker)
-  );
-
   // --------------------------------------------------------------------------
-  // Dedicated Port-1 Posedge Capture + Full-Cycle Skid Registers (204 FFs total)
-  //   - raw_dout1_* drives ONLY cap_* (zero combinational muxes on half-cycle path).
-  //   - rd_d1_* tracks physical SRAM reads (unconditional) so cap_* always captures
-  //     returning words even on en 1->0.
-  //   - s1_vld / s2_vld track pipeline-aligned valid words so skid_* saves unconsumed
-  //     cap_* on stall without clobbering or capturing X.
+  // Dedicated Posedge Capture + Full-Cycle Skid Registers
   // --------------------------------------------------------------------------
   reg        rd_d1_b0,    rd_d1_b1,    rd_d1_ker;
+  reg        rd_d1_ker_bank;
   reg        s1_vld_b0,   s1_vld_b1,   s1_vld_ker;
   reg        s2_vld_b0,   s2_vld_b1,   s2_vld_ker;
   reg        skid_vld_b0, skid_vld_b1, skid_vld_ker;
@@ -203,39 +209,41 @@ module sram_subsystem (
 
   always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      rd_d1_b0     <= 1'b0;
-      rd_d1_b1     <= 1'b0;
-      rd_d1_ker    <= 1'b0;
-      s1_vld_b0    <= 1'b0;
-      s1_vld_b1    <= 1'b0;
-      s1_vld_ker   <= 1'b0;
-      s2_vld_b0    <= 1'b0;
-      s2_vld_b1    <= 1'b0;
-      s2_vld_ker   <= 1'b0;
-      skid_vld_b0  <= 1'b0;
-      skid_vld_b1  <= 1'b0;
-      skid_vld_ker <= 1'b0;
+      rd_d1_b0       <= 1'b0;
+      rd_d1_b1       <= 1'b0;
+      rd_d1_ker      <= 1'b0;
+      rd_d1_ker_bank <= 1'b0;
+      s1_vld_b0      <= 1'b0;
+      s1_vld_b1      <= 1'b0;
+      s1_vld_ker     <= 1'b0;
+      s2_vld_b0      <= 1'b0;
+      s2_vld_b1      <= 1'b0;
+      s2_vld_ker     <= 1'b0;
+      skid_vld_b0    <= 1'b0;
+      skid_vld_b1    <= 1'b0;
+      skid_vld_ker   <= 1'b0;
     end else if (job_clear) begin
-      rd_d1_b0     <= 1'b0;
-      rd_d1_b1     <= 1'b0;
-      rd_d1_ker    <= 1'b0;
-      s1_vld_b0    <= 1'b0;
-      s1_vld_b1    <= 1'b0;
-      s1_vld_ker   <= 1'b0;
-      s2_vld_b0    <= 1'b0;
-      s2_vld_b1    <= 1'b0;
-      s2_vld_ker   <= 1'b0;
-      skid_vld_b0  <= 1'b0;
-      skid_vld_b1  <= 1'b0;
-      skid_vld_ker <= 1'b0;
+      rd_d1_b0       <= 1'b0;
+      rd_d1_b1       <= 1'b0;
+      rd_d1_ker      <= 1'b0;
+      rd_d1_ker_bank <= 1'b0;
+      s1_vld_b0      <= 1'b0;
+      s1_vld_b1      <= 1'b0;
+      s1_vld_ker     <= 1'b0;
+      s2_vld_b0      <= 1'b0;
+      s2_vld_b1      <= 1'b0;
+      s2_vld_ker     <= 1'b0;
+      skid_vld_b0    <= 1'b0;
+      skid_vld_b1    <= 1'b0;
+      skid_vld_ker   <= 1'b0;
     end else begin
-      // Track physical Port-1 reads issued on this edge (unconditional)
-      rd_d1_b0  <= en & img_rd_en_b0;
-      rd_d1_b1  <= en & img_rd_en_b1;
-      rd_d1_ker <= en & ker_rd_en;
+      // Track physical reads issued on this edge (unconditional)
+      rd_d1_b0       <= b0_rd_act;
+      rd_d1_b1       <= b1_rd_act;
+      rd_d1_ker      <= k_rd_act;
+      rd_d1_ker_bank <= b0_img_wr; // 0 = Bank 0 dout0, 1 = Bank 1 dout0
 
       if (en) begin
-        // Pipeline advances: consume skid or cap, advance valid pipeline
         s2_vld_b0    <= s1_vld_b0;
         s2_vld_b1    <= s1_vld_b1;
         s2_vld_ker   <= s1_vld_ker;
@@ -246,7 +254,6 @@ module sram_subsystem (
         skid_vld_b1  <= 1'b0;
         skid_vld_ker <= 1'b0;
       end else begin
-        // Stalled while an in-flight read lands in cap_*: save unconsumed cap_* to skid_*
         if (rd_d1_b0  && s2_vld_b0)  skid_vld_b0  <= 1'b1;
         if (rd_d1_b1  && s2_vld_b1)  skid_vld_b1  <= 1'b1;
         if (rd_d1_ker && s2_vld_ker) skid_vld_ker <= 1'b1;
@@ -258,7 +265,7 @@ module sram_subsystem (
   always @(posedge clk) begin
     if (rd_d1_b0)  cap_b0  <= raw_dout1_b0;
     if (rd_d1_b1)  cap_b1  <= raw_dout1_b1;
-    if (rd_d1_ker) cap_ker <= raw_dout1_ker;
+    if (rd_d1_ker) cap_ker <= rd_d1_ker_bank ? raw_dout0_b1 : raw_dout0_b0;
 
     if (!en) begin
       if (rd_d1_b0  && s2_vld_b0)  skid_b0  <= cap_b0;

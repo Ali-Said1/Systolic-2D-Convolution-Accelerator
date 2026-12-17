@@ -1,13 +1,10 @@
 // pixel_serializer.v - Lightweight Mirrored W+E Row-Buffer Serializer
 //
-// Reads dual-bank circular Image SRAM (8 beats/krow, 2 words/beat) into a
-// single hazard-free 16-word (64B) row buffer buf0..buf15, then feeds eight
-// 8-byte chained shift registers (sr_w0..7 <- sr_e0..7) at the 32-bit word
-// level (no 64B 19:1 byte crossbar) with T_krow = 4 * ceil((K + 3) / 4).
-// Emits synchronized scalar weights to the isolated 6-stage north skew chains.
-//
-// Registered one-hot emit/return control eliminates binary comparator/wrap
-// glitch decoding and reconvergent select paths on sr_w4..6 / sr_e4..6.
+// Reads dual-bank 24-row circular Image SRAM (8 beats/krow, 2 words/beat, addr 0..191)
+// into a single hazard-free 16-word (64B) row buffer buf0..buf15, then feeds eight
+// 8-byte chained shift registers (sr_w0..7 <- sr_e0..7) at the 32-bit word level
+// with T_krow = 4 * ceil((K + 3) / 4). Emits synchronized scalar weights to the
+// isolated 6-stage north skew chains.
 //
 // Verilog-2005 compliant.
 
@@ -20,7 +17,7 @@ module pixel_serializer (
   input  wire        job_clear,
   input  wire [4:0]  cfg_k,
   input  wire        tile_start,
-  input  wire [5:0]  tile_row0,
+  input  wire [4:0]  tile_row0_mod24,
   output wire        tile_ready,
   output wire        zbuf_ready,
   output wire        busy,
@@ -42,7 +39,7 @@ module pixel_serializer (
 
   // Fetch & emit FSM state
   reg        fetching;
-  reg [5:0]  cur_row0;
+  reg [4:0]  cur_row0_mod24;
   reg [4:0]  k_i;
   reg [4:0]  f_cyc;
   reg        zbuf_ready_q;
@@ -124,16 +121,18 @@ module pixel_serializer (
   assign busy       = fetching || emit_active || (tail_cnt != 3'd0);
   assign tile_ready = !busy || zbuf_ready_q;
 
-  // Circular 32-row, 8-beat conflict-free image address generator
-  wire [4:0] img_row = cur_row0[4:0] + k_i;
-  wire       f_rd    = fetching && (f_cyc < 5'd8);
+  // Circular 24-row, 8-beat conflict-free image address generator (addr 0..191)
+  wire [5:0] img_row_sum   = {1'b0, cur_row0_mod24} + {1'b0, k_i};
+  wire [5:0] img_row_sub24 = img_row_sum - 6'd24;
+  wire [4:0] img_row_mod24 = (img_row_sum >= 6'd24) ? img_row_sub24[4:0] : img_row_sum[4:0];
+  wire       f_rd          = fetching && (f_cyc < 5'd8);
 
   assign img_rd_en_b0   = f_rd;
   assign img_rd_en_b1   = f_rd;
-  assign img_rd_addr_b0 = {img_row, f_cyc[2:0]};
-  assign img_rd_addr_b1 = {img_row, f_cyc[2:0]};
+  assign img_rd_addr_b0 = {img_row_mod24, f_cyc[2:0]};
+  assign img_rd_addr_b1 = {img_row_mod24, f_cyc[2:0]};
 
-  // Kernel Port 1 (2-cycle read latency): prime word 0 at (k_i=0, f_cyc=2)
+  // Kernel Port 0 shared read (2-cycle read latency): prime word 0 at (k_i=0, f_cyc=2)
   wire ker_prime_word0   = fetching && (k_i == 5'd0) && (f_cyc == 5'd2);
   wire ker_prefetch_next = w_active && (w_idx[7:2] < ker_last_w) && (
                              ((w_kcyc < k_minus_1) && (w_idx[1:0] == 2'd2)) ||
@@ -235,9 +234,6 @@ module pixel_serializer (
       w_valid        <= 1'b0;
       w_last_mac     <= 1'b0;
     end else if (en) begin
-      // ------------------------------------------------------------------
-      // 1. Image fetch schedule & 2-stage registered one-hot SRAM return
-      // ------------------------------------------------------------------
       ret_we_oh <= ret_v1 ? (8'b0000_0001 << ret_b1) : 8'd0;
 
       if (fetching) begin
@@ -268,9 +264,6 @@ module pixel_serializer (
         end
       end
 
-      // ------------------------------------------------------------------
-      // 2. Registered one-hot emit phase & tail drain for rows 4..7
-      // ------------------------------------------------------------------
       if (emit_active) begin
         if (emit_last_cyc) begin
           emit_b_oh      <= 4'b0001;
@@ -306,9 +299,6 @@ module pixel_serializer (
         hi_reload_en_q <= 1'b0;
       end
 
-      // ------------------------------------------------------------------
-      // 3. Kernel unpacker control (2-cycle SRAM read latency)
-      // ------------------------------------------------------------------
       ker_prime_d1 <= ker_prime_word0;
       ker_rd_d1    <= ker_rd_en;
       ker_rd_d2    <= ker_rd_d1;
@@ -350,7 +340,6 @@ module pixel_serializer (
   // Pure datapath registers (no async reset, no job_clear)
   always @(posedge clk) begin
     if (en) begin
-      // 1. Write 2 words/beat into single 16-word row buffer (registered 1-hot enables)
       if (ret_we_oh[0]) begin buf0  <= img_dout_b0; buf2  <= img_dout_b1; end
       if (ret_we_oh[1]) begin buf1  <= img_dout_b0; buf3  <= img_dout_b1; end
       if (ret_we_oh[2]) begin buf4  <= img_dout_b0; buf6  <= img_dout_b1; end
@@ -360,7 +349,6 @@ module pixel_serializer (
       if (ret_we_oh[6]) begin buf12 <= img_dout_b0; buf14 <= img_dout_b1; end
       if (ret_we_oh[7]) begin buf13 <= img_dout_b0; buf15 <= img_dout_b1; end
 
-      // 2. Default byte shift across all 8 rows (chained sr_e -> sr_w)
       sr_w0 <= {sr_e0[7:0], sr_w0[31:8]}; sr_e0 <= {8'd0, sr_e0[31:8]};
       sr_w1 <= {sr_e1[7:0], sr_w1[31:8]}; sr_e1 <= {8'd0, sr_e1[31:8]};
       sr_w2 <= {sr_e2[7:0], sr_w2[31:8]}; sr_e2 <= {8'd0, sr_e2[31:8]};
@@ -370,7 +358,6 @@ module pixel_serializer (
       sr_w6 <= {sr_e6[7:0], sr_w6[31:8]}; sr_e6 <= {8'd0, sr_e6[31:8]};
       sr_w7 <= {sr_e7[7:0], sr_w7[31:8]}; sr_e7 <= {8'd0, sr_e7[31:8]};
 
-      // 3. Word-level reloads for rows r = 0..3
       if (emit_active) begin
         if (emit_b_oh[0]) begin
           if (emit_g_oh[0]) sr_w0 <= buf0;
@@ -390,7 +377,6 @@ module pixel_serializer (
         end
       end
 
-      // 4. Word-level reloads for rows r = 4..7
       if (hi_reload_en_q) begin
         if (emit_b_oh[0]) begin
           if (g_hi_oh[0]) sr_w4 <= buf8;
@@ -410,9 +396,8 @@ module pixel_serializer (
         end
       end
 
-      // 5. Latch tile base row & unpack kernel byte
       if ((zbuf_ready_q || !busy) && tile_start) begin
-        cur_row0 <= tile_row0;
+        cur_row0_mod24 <= tile_row0_mod24;
       end
 
       if (ker_rd_d2) begin
