@@ -33,6 +33,10 @@ module ctrl_top (
   // Global stall & job completion from output_packer
   input  wire       global_stall,
   input  wire       done_in,
+`ifdef OVERLAPPED
+  input  wire       input_done,
+  input  wire       ser_busy,
+`endif
 
   // Global pipeline enable & per-job clear
   output wire       en,
@@ -94,6 +98,17 @@ module ctrl_top (
   reg [5:0] drain_row_idx;
   reg [4:0] drain_beat;
 
+`ifdef OVERLAPPED
+  reg       pend_valid;
+  reg [4:0] pend_k_q;
+  reg [7:0] pend_m_q;
+  reg [4:0] pend_s_q;
+  reg [5:0] pend_o_m1_q;
+  reg [5:0] pend_cyc_thresh_idle_q;
+  reg [5:0] pend_drain_guard_cyc_q;
+  reg       pend_zero_bubble_ok_q;
+`endif
+
   wire [6:0] init_o_m1_full = cfg_image_size - {2'b00, cfg_kernel_size};
   wire [5:0] init_o_m1      = init_o_m1_full[5:0];
 
@@ -114,19 +129,31 @@ module ctrl_top (
   wire       init_zero_bubble_ok  = (init_drain_guard_cyc <= init_tile_cyc_zbuf);
 
   // Top-level handshakes & global enables
+`ifdef OVERLAPPED
+  assign ready     = (state == ST_IDLE) ||
+                     ((state == ST_RUN) && !pend_valid && input_done && fetch_done && !ser_busy);
+  assign job_start = ready && start;
+`else
   assign ready     = (state == ST_IDLE);
-  assign en        = ~global_stall;
   assign job_start = (state == ST_IDLE) && start;
+`endif
+  assign en        = ~global_stall;
 
   // Fetch & circular guard
   wire [6:0] needed_rows    = {1'b0, next_fetch_row0} + {2'b00, cfg_k_q};
   wire       rows_available = (rows_written >= needed_rows);
   wire       drain_safe     = ser_zbuf_ready ? zero_bubble_ok_q : (drain_rem_cyc < cyc_thresh_idle_q);
 
+`ifdef OVERLAPPED
+  assign tile_start      = (state == ST_RUN) && !job_clear && !fetch_done && tile_ready &&
+                           rows_available && drain_safe;
+  assign row0_cur        = pend_valid ? 6'd0 : active_row0;
+`else
   assign tile_start      = (state == ST_RUN) && !fetch_done && tile_ready &&
                            rows_available && drain_safe;
-  assign tile_row0_mod24 = next_fetch_row0_mod24;
   assign row0_cur        = active_row0;
+`endif
+  assign tile_row0_mod24 = next_fetch_row0_mod24;
 
   // Drain outputs to systolic_array & output_rescaler
   wire [5:0] cur_col_a        = {drain_beat, 1'b0};
@@ -151,8 +178,15 @@ module ctrl_top (
       compute_active <= 1'b0;
       drain_rem_cyc  <= 6'd0;
       drain_active   <= 1'b0;
+`ifdef OVERLAPPED
+      pend_valid     <= 1'b0;
+`endif
     end else begin
+`ifdef OVERLAPPED
+      job_clear <= (state == ST_IDLE) ? start : (done_in && (pend_valid || (ready && start)));
+`else
       job_clear <= job_start;
+`endif
 
       case (state)
         ST_RESET: begin
@@ -166,35 +200,61 @@ module ctrl_top (
             compute_active <= 1'b0;
             drain_rem_cyc  <= 6'd0;
             drain_active   <= 1'b0;
+`ifdef OVERLAPPED
+            pend_valid     <= 1'b0;
+`endif
           end
         end
 
         ST_RUN: begin
           if (done_in) begin
+`ifdef OVERLAPPED
+            if (pend_valid || (ready && start)) begin
+              state          <= ST_RUN;
+              pend_valid     <= 1'b0;
+              fetch_done     <= 1'b0;
+              compute_active <= 1'b0;
+              drain_rem_cyc  <= 6'd0;
+              drain_active   <= 1'b0;
+            end else begin
+              state          <= ST_IDLE;
+              compute_active <= 1'b0;
+              drain_active   <= 1'b0;
+              drain_rem_cyc  <= 6'd0;
+            end
+`else
             state          <= ST_IDLE;
             compute_active <= 1'b0;
             drain_active   <= 1'b0;
             drain_rem_cyc  <= 6'd0;
-          end else if (en) begin
-            if (tile_start) begin
-              compute_active <= 1'b1;
-              if (next_fetch_row0 == cfg_o_m1) begin
-                fetch_done <= 1'b1;
-              end
+`endif
+          end else begin
+`ifdef OVERLAPPED
+            if (ready && start) begin
+              pend_valid <= 1'b1;
             end
-
-            if (w_last_mac) begin
-              drain_rem_cyc <= drain_guard_cyc_q;
-            end else if (drain_rem_cyc != 6'd0) begin
-              drain_rem_cyc <= drain_rem_cyc - 6'd1;
-            end
-
-            if (drain_active) begin
-              if (is_drain_end) begin
-                drain_active <= 1'b0;
+`endif
+            if (en) begin
+              if (tile_start) begin
+                compute_active <= 1'b1;
+                if (next_fetch_row0 == cfg_o_m1) begin
+                  fetch_done <= 1'b1;
+                end
               end
-            end else if (tile_drain_ready) begin
-              drain_active <= 1'b1;
+
+              if (w_last_mac) begin
+                drain_rem_cyc <= drain_guard_cyc_q;
+              end else if (drain_rem_cyc != 6'd0) begin
+                drain_rem_cyc <= drain_rem_cyc - 6'd1;
+              end
+
+              if (drain_active) begin
+                if (is_drain_end) begin
+                  drain_active <= 1'b0;
+                end
+              end else if (tile_drain_ready) begin
+                drain_active <= 1'b1;
+              end
             end
           end
         end
@@ -221,25 +281,89 @@ module ctrl_top (
       active_row0           <= 6'd0;
       drain_row_idx         <= 6'd0;
       drain_beat            <= 5'd0;
-    end else if ((state == ST_RUN) && !done_in && en) begin
-      if (tile_start) begin
-        active_row0 <= next_fetch_row0;
-        if (next_fetch_row0 != cfg_o_m1) begin
-          next_fetch_row0       <= next_fetch_row0 + 6'd1;
-          next_fetch_row0_mod24 <= (next_fetch_row0_mod24 == 5'd23) ? 5'd0 : (next_fetch_row0_mod24 + 5'd1);
+    end else if (state == ST_RUN) begin
+`ifdef OVERLAPPED
+      if (done_in) begin
+        if (pend_valid) begin
+          cfg_k_q               <= pend_k_q;
+          cfg_m_q               <= pend_m_q;
+          cfg_s_q               <= pend_s_q;
+          cfg_o_m1              <= pend_o_m1_q;
+          cyc_thresh_idle_q     <= pend_cyc_thresh_idle_q;
+          drain_guard_cyc_q     <= pend_drain_guard_cyc_q;
+          zero_bubble_ok_q      <= pend_zero_bubble_ok_q;
+          next_fetch_row0       <= 6'd0;
+          next_fetch_row0_mod24 <= 5'd0;
+          active_row0           <= 6'd0;
+          drain_row_idx         <= 6'd0;
+          drain_beat            <= 5'd0;
+        end else if (ready && start) begin
+          cfg_k_q               <= cfg_kernel_size;
+          cfg_m_q               <= cfg_scale;
+          cfg_s_q               <= cfg_shift;
+          cfg_o_m1              <= init_o_m1;
+          cyc_thresh_idle_q     <= init_cyc_thresh_idle;
+          drain_guard_cyc_q     <= init_drain_guard_cyc;
+          zero_bubble_ok_q      <= init_zero_bubble_ok;
+          next_fetch_row0       <= 6'd0;
+          next_fetch_row0_mod24 <= 5'd0;
+          active_row0           <= 6'd0;
+          drain_row_idx         <= 6'd0;
+          drain_beat            <= 5'd0;
         end
-      end
+      end else begin
+        if (ready && start) begin
+          pend_k_q               <= cfg_kernel_size;
+          pend_m_q               <= cfg_scale;
+          pend_s_q               <= cfg_shift;
+          pend_o_m1_q            <= init_o_m1;
+          pend_cyc_thresh_idle_q <= init_cyc_thresh_idle;
+          pend_drain_guard_cyc_q <= init_drain_guard_cyc;
+          pend_zero_bubble_ok_q  <= init_zero_bubble_ok;
+        end
+        if (en) begin
+          if (tile_start) begin
+            active_row0 <= next_fetch_row0;
+            if (next_fetch_row0 != cfg_o_m1) begin
+              next_fetch_row0       <= next_fetch_row0 + 6'd1;
+              next_fetch_row0_mod24 <= (next_fetch_row0_mod24 == 5'd23) ? 5'd0 : (next_fetch_row0_mod24 + 5'd1);
+            end
+          end
 
-      if (drain_active) begin
-        if (is_drain_end) begin
-          drain_beat    <= 5'd0;
-          drain_row_idx <= drain_row_idx + 6'd1;
-        end else begin
-          drain_beat <= drain_beat + 5'd1;
+          if (drain_active) begin
+            if (is_drain_end) begin
+              drain_beat    <= 5'd0;
+              drain_row_idx <= drain_row_idx + 6'd1;
+            end else begin
+              drain_beat <= drain_beat + 5'd1;
+            end
+          end else if (tile_drain_ready) begin
+            drain_beat <= 5'd0;
+          end
         end
-      end else if (tile_drain_ready) begin
-        drain_beat <= 5'd0;
       end
+`else
+      if (!done_in && en) begin
+        if (tile_start) begin
+          active_row0 <= next_fetch_row0;
+          if (next_fetch_row0 != cfg_o_m1) begin
+            next_fetch_row0       <= next_fetch_row0 + 6'd1;
+            next_fetch_row0_mod24 <= (next_fetch_row0_mod24 == 5'd23) ? 5'd0 : (next_fetch_row0_mod24 + 5'd1);
+          end
+        end
+
+        if (drain_active) begin
+          if (is_drain_end) begin
+            drain_beat    <= 5'd0;
+            drain_row_idx <= drain_row_idx + 6'd1;
+          end else begin
+            drain_beat <= drain_beat + 5'd1;
+          end
+        end else if (tile_drain_ready) begin
+          drain_beat <= 5'd0;
+        end
+      end
+`endif
     end
   end
 

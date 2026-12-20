@@ -1,0 +1,40 @@
+>>> Processing final (run='base_final') ...
+
+============================================================================================
+POST-SYNTHESIS GLS VERIFICATION & PPA SUMMARY
+============================================================================================
+
+[final] -> CSV run='base_final' | Signoff Clean: YES
+--------------------------------------------------------------------------------------------
+  GLS           : ALL PASS
+    tests/public/p1 job 0 (N=16 K=3 M=1 s=0): PASS, 376 cycles
+    tests/public/p1: PASS
+    tests/public/p2 job 0 (N=20 K=4 M=139 s=18): PASS, 596 cycles
+    tests/public/p2: PASS
+    tests/public/p3 job 0 (N=32 K=13 M=193 s=22): PASS, 4337 cycles
+    tests/public/p3: PASS
+    tests/public/p4 job 0 (N=16 K=2 M=176 s=16): PASS, 400 cycles
+    tests/public/p4 job 1 (N=40 K=7 M=155 s=20): PASS, 2974 cycles
+    tests/public/p4 job 2 (N=16 K=3 M=1 s=0): PASS, 376 cycles
+    tests/public/p4: PASS
+    tests/public/p5 job 0 (N=24 K=5 M=172 s=19): PASS, 1565 cycles
+    tests/public/p5: PASS
+    tests/public/p6 job 0 (N=64 K=3 M=129 s=17): PASS, 2747 cycles
+    tests/public/p6 job 1 (N=64 K=16 M=138 s=22): PASS, 16044 cycles
+    tests/public/p6: PASS
+    tests passed: 6 of 6
+    tests/public/p1 $finish @ 4305000 ps (job cycles=[376])
+    tests/public/p2 $finish @ 6505000 ps (job cycles=[596])
+    tests/public/p3 $finish @ 43925000 ps (job cycles=[4337])
+    tests/public/p4 $finish @ 38065000 ps (job cycles=[400, 2974, 376])
+    tests/public/p5 $finish @ 16205000 ps (job cycles=[1565])
+    tests/public/p6 $finish @ 188465000 ps (job cycles=[2747, 16044])
+  Timing (TT)   : Clk=12.00 ns | S_WS=4.2608 ns | H_WS=0.2252 ns | T_eff=7.7392 ns
+  Corners       : H_minFF=0.0483 ns | H_maxFF=0.0142 ns | H_maxSS=0.3754 ns | S_SS=-1.285 ns
+  Perf & Energy : p6_cycles=18791 | Time=0.1454 ms | Power=63.027 mW (int=34.59, sw=28.42, lkg=0.021) | Energy=9.166 uJ
+  Area (1600x1380 um) : Total=0.9968 mm2 (stdcell=615364.0 + macros=381425.0 um2, util=46.22%)
+  Cells & Route : std=83069, seq=6457, icg=102, comb=34612, rep_buf=12972, wl=2280773 um, vias=372871
+  Signoff       : MagicDRC=0, KLayoutDRC=0, LVS=0, Ant(net/pin)=0/0, XOR=0, SlewVios=183, CapVios=93, FlowErr=0
+============================================================================================
+
+Updated /mnt/d/CMP-Year3/VLSI/Project/Systolic-2D-Convolution-Accelerator/docs/ppa_metrics.csv

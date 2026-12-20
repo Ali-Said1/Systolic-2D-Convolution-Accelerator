@@ -124,6 +124,10 @@ module conv_accel (
   wire [4:0]  tile_row0_mod24;
   wire        tile_ready;
   wire        ser_zbuf_ready;
+`ifdef OVERLAPPED
+  wire        input_done;
+  wire        ser_busy;
+`endif
   wire [63:0] px_west_bus;
   wire [63:0] px_east_bus;
   wire [7:0]  w_byte;
@@ -166,6 +170,10 @@ module conv_accel (
     .ready            (ready),
     .global_stall     (global_stall),
     .done_in          (done),
+`ifdef OVERLAPPED
+    .input_done       (input_done),
+    .ser_busy         (ser_busy),
+`endif
     .en               (en),
     .job_start        (job_start),
     .job_clear        (job_clear),
@@ -213,7 +221,11 @@ module conv_accel (
     .img_wr_data    (img_wr_data),
     .img_wr_wmask   (img_wr_wmask),
     .rows_written   (rows_written),
+`ifdef OVERLAPPED
+    .input_done     (input_done)
+`else
     .input_done     ()
+`endif
   );
 
   // --------------------------------------------------------------------------
@@ -257,7 +269,11 @@ module conv_accel (
     .tile_row0_mod24 (tile_row0_mod24),
     .tile_ready      (tile_ready),
     .zbuf_ready      (ser_zbuf_ready),
+`ifdef OVERLAPPED
+    .busy            (ser_busy),
+`else
     .busy            (),
+`endif
     .img_rd_en_b0    (img_rd_en_b0),
     .img_rd_addr_b0  (img_rd_addr_b0),
     .img_rd_en_b1    (img_rd_en_b1),

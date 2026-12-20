@@ -14,3 +14,13 @@ runs/
 *.out
 scripts/run_*.sh
 scripts/__pycache__/
+final/odb/
+final/mag_gds/
+final/mag/
+final/klayout_gds/
+final_overlapped/odb/
+final_overlapped/mag_gds/
+final_overlapped/mag/
+final_overlapped/klayout_gds/
+final/ 
+final_overlapped/
