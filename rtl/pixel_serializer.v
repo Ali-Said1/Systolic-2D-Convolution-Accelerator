@@ -1,10 +1,9 @@
-// pixel_serializer.v - Lightweight Mirrored W+E Row-Buffer Serializer
+// pixel_serializer.v - Wave-Pipelined 8-Row Contra-Flow Serializer (CMPG307 WS)
 //
-// Reads dual-bank 24-row circular Image SRAM (8 beats/krow, 2 words/beat, addr 0..191)
-// into a single hazard-free 16-word (64B) row buffer buf0..buf15, then feeds eight
-// 8-byte chained shift registers (sr_w0..7 <- sr_e0..7) at the 32-bit word level
-// with T_krow = 4 * ceil((K + 3) / 4). Emits synchronized scalar weights to the
-// isolated 6-stage north skew chains.
+// Supports 0-flush wave-pipelined pass handoffs by maintaining per-row pass
+// descriptors (row0, has_row1, rb, cb, active, wcnt) that shift every 8 cycles
+// from row 0 down to row 7. Also runs the 19-cycle shadow-weight loader
+// independently on Bank 1 Port 1 (overlappable with Pass 0 when p_in == 0).
 //
 // Verilog-2005 compliant.
 
@@ -15,401 +14,448 @@ module pixel_serializer (
   input  wire        rst_n,
   input  wire        en,
   input  wire        job_clear,
+
+  input  wire [6:0]  cfg_n,
   input  wire [4:0]  cfg_k,
-  input  wire        tile_start,
-  input  wire [4:0]  tile_row0_mod24,
-  output wire        tile_ready,
-  output wire        zbuf_ready,
-  output wire        busy,
-  output wire        img_rd_en_b0,
-  output wire [7:0]  img_rd_addr_b0,
-  output wire        img_rd_en_b1,
-  output wire [7:0]  img_rd_addr_b1,
-  input  wire [31:0] img_dout_b0,
-  input  wire [31:0] img_dout_b1,
+  input  wire [5:0]  cfg_o,
+
+  // Independent shadow-weight load trigger (Bank 1 Port 1)
+  input  wire        wload_start,
+  input  wire        wload_rb,
+  input  wire        wload_cb,
+  output wire        wload_done,
+  output wire        wload_busy,
+  output wire        wload_early_ok,
+  input  wire [6:0]  rows_written,
+  input  wire        img_wr_en,
+  output wire        row_wait_stall,
+
+  // Wave-pipelined pass launch trigger (enters row 0 immediately at g_ph==7 or idle)
+  input  wire        pass_start,
+  input  wire [5:0]  cmd_row0,
+  input  wire        cmd_has_row1,
+  input  wire        cmd_rb,
+  input  wire        cmd_cb,
+  input  wire        cmd_first_pass,
+  input  wire        cmd_swap_w,
+
+  output wire        pass_slot_ok,     // High on exact cycles pass_start may assert
+  output wire        row0_idle,        // High when row-0 prefetch has finished
+  output wire        psum_rd_busy,     // High while Bank 1 Port 1 is reading psum
+  output wire        any_row_active,   // High while any row 0..7 is streaming
+  output wire        img_p0_busy,      // High when Bank 0 Port 0 is needed for pixel read
+
+  // Bank 0 image read ports (2-cycle latency)
+  output wire        img_rd0_en,
+  output wire [7:0]  img_rd0_addr,
+  input  wire [31:0] img_dout0,
+
+  output wire        img_rd1_en,
+  output wire [7:0]  img_rd1_addr,
+  input  wire [31:0] img_dout1,
+
+  // Bank 1 Port 1 read (ker_rd during wload, psum_rd during non-first pass)
   output wire        ker_rd_en,
-  output wire [7:0]  ker_rd_addr,
-  input  wire [31:0] ker_dout,
-  output wire [63:0] px_west_bus,
-  output wire [63:0] px_east_bus,
-  output reg  [7:0]  w_byte,
-  output reg         w_valid,
-  output reg         w_last_mac
+  output wire [5:0]  ker_rd_addr,
+  output wire        psum_rd_en,
+  output wire [6:0]  psum_rd_idx,
+  input  wire [31:0] b1_dout1,
+
+  // To systolic_array
+  output reg         w_shift_en,
+  output reg  [63:0] w_load_bus,
+  output wire [63:0] px_edge_bus,
+  output reg         sa_valid_in,
+  output reg         sa_swap_in,
+  output reg  [23:0] sa_psum_in
 );
 
-  // Fetch & emit FSM state
-  reg        fetching;
-  reg [4:0]  cur_row0_mod24;
-  reg [4:0]  k_i;
-  reg [4:0]  f_cyc;
-  reg        zbuf_ready_q;
+  // --------------------------------------------------------------------------
+  // 1. Independent Weight Shadow Loader (19 cycles, Bank 1 Port 1)
+  // --------------------------------------------------------------------------
+  reg        wl_active;
+  reg [4:0]  wl_cyc;
+  reg        wl_rb;
+  reg        wl_cb;
+  reg [31:0] wl_lo_word;
 
-  reg        emit_active;
-  reg [3:0]  emit_b_oh;
-  reg [4:0]  emit_g_oh;
-  reg [4:0]  g_hi_oh;
-  reg        hi_reload_en_q;
-  reg [2:0]  tail_cnt;
+  wire [2:0] wl_k_req    = wl_cyc[3:1];
+  // Job-static pre-decoded constants latched on job_clear (0 added latency).
+  // Eliminates cfg_k/cfg_o cross-module fanout, ICG skew penalty, and per-cycle add/sub chains.
+  reg        ps_split_q;
+  reg [4:0]  ps_cfg_k_q;
+  reg [5:0]  ps_cfg_o_q;
+  reg [6:0]  ps_cfg_n_q;
+  reg [4:0]  ps_win_need_q;
+  reg [8:0]  ps_l_last_cyc_q;
+  reg [8:0]  ps_pl_done_cyc_q;
+  reg [8:0]  ps_psum_end_cyc_q;
 
-  // 2-cycle aligned SRAM return metadata (matches sram_subsystem posedge capture)
-  reg        ret_v1;
-  reg [2:0]  ret_b1;
-  reg [7:0]  ret_we_oh;
+  wire [3:0] k_eff_init      = (cfg_k > 5'd8) ? 4'd8 : cfg_k[3:0];
+  wire [6:0] win_sum_init    = {1'b0, cfg_o} + {3'b000, k_eff_init} + 7'd2;
+  wire [4:0] win_need_init   = win_sum_init[6:2];
+  wire [8:0] two_o_init      = {2'b00, cfg_o, 1'b0};
 
-  // Single 16-word (64B) row buffer + 8x8B chained shift registers
-  reg [31:0] buf0,  buf1,  buf2,  buf3;
-  reg [31:0] buf4,  buf5,  buf6,  buf7;
-  reg [31:0] buf8,  buf9,  buf10, buf11;
-  reg [31:0] buf12, buf13, buf14, buf15;
+  wire       split_mode      = ps_split_q;
+  wire [2:0] wl_r_req    = 3'd7 - wl_k_req;
+  wire [4:0] wl_kr_req   = split_mode ? {3'b000, wl_r_req[1:0]} : {1'b0, wl_rb, wl_r_req};
+  wire       wl_hi_req   = wl_cyc[0];
+  wire       wl_req_vld  = wl_active && (wl_cyc < 5'd16);
 
-  reg [31:0] sr_w0, sr_w1, sr_w2, sr_w3, sr_w4, sr_w5, sr_w6, sr_w7;
-  reg [31:0] sr_e0, sr_e1, sr_e2, sr_e3, sr_e4, sr_e5, sr_e6, sr_e7;
+  assign ker_rd_en   = wl_req_vld;
+  assign ker_rd_addr = {wl_kr_req[3:0], wl_cb, wl_hi_req};
+  assign wload_done     = wl_active && (wl_cyc == 5'd18);
+  assign wload_busy     = wl_active;
+  // Safe to launch pass_start once wl_cyc >= 4 (wload finishes Port 1 at +11, w_shift at +14;
+  // new pass starts Port 1 at +15 and sa_swap_in at +17 -> 0 collisions)
+  assign wload_early_ok = wl_active && (wl_cyc >= 5'd4);
 
-  // Kernel unpacker state (2-cycle SRAM read latency)
-  reg        ker_prime_d1;
-  reg        ker_rd_d1;
-  reg        ker_rd_d2;
-  reg        w_active;
-  reg [4:0]  w_ki;
-  reg [4:0]  w_kcyc;
-  reg [7:0]  w_idx;
-  reg [31:0] w_word_reg;
+  wire       wl_ret_vld  = wl_active && (wl_cyc >= 5'd2) && (wl_cyc < 5'd18);
+  wire [4:0] wl_ret_cyc  = wl_cyc - 5'd2;
+  wire [2:0] wl_r_ret    = 3'd7 - wl_ret_cyc[3:1];
+  wire [4:0] wl_kr_ret   = split_mode ? {3'b000, wl_r_ret[1:0]} : {1'b0, wl_rb, wl_r_ret};
+  wire       wl_ret_hi   = wl_ret_cyc[0];
+  wire       wl_kr_ok    = (wl_kr_ret < ps_cfg_k_q);
+  wire [4:0] wl_kc_base  = {1'b0, wl_cb, 3'b000};
 
-  // Derived tile geometry: G = ceil((K + 3) / 4) = (K + 6) >> 2, T_krow = 4 * G
-  wire [5:0] k_plus_6   = {1'b0, cfg_k} + 6'd6;
-  wire [2:0] num_groups = k_plus_6[4:2];
-  wire [4:0] k_minus_1  = cfg_k - 5'd1;
-  wire [4:0] t_krow_m1  = {num_groups, 2'b00} - 5'd1;
-  wire [4:0] t_krow_m2  = {num_groups, 2'b00} - 5'd2;
+  wire [31:0] wl_word_masked = wl_kr_ok ? b1_dout1 : 32'd0;
 
-  reg [4:0] g_last_oh;
-  always @(*) begin
-    case (num_groups)
-      3'd2:    g_last_oh = 5'b00010;
-      3'd3:    g_last_oh = 5'b00100;
-      3'd4:    g_last_oh = 5'b01000;
-      default: g_last_oh = 5'b10000;
-    endcase
-  end
+  wire [7:0] wb0 = (wl_kc_base + 5'd0 < ps_cfg_k_q) ? wl_lo_word[7:0]       : 8'd0;
+  wire [7:0] wb1 = (wl_kc_base + 5'd1 < ps_cfg_k_q) ? wl_lo_word[15:8]      : 8'd0;
+  wire [7:0] wb2 = (wl_kc_base + 5'd2 < ps_cfg_k_q) ? wl_lo_word[23:16]     : 8'd0;
+  wire [7:0] wb3 = (wl_kc_base + 5'd3 < ps_cfg_k_q) ? wl_lo_word[31:24]     : 8'd0;
+  wire [7:0] wb4 = (wl_kc_base + 5'd4 < ps_cfg_k_q) ? wl_word_masked[7:0]   : 8'd0;
+  wire [7:0] wb5 = (wl_kc_base + 5'd5 < ps_cfg_k_q) ? wl_word_masked[15:8]  : 8'd0;
+  wire [7:0] wb6 = (wl_kc_base + 5'd6 < ps_cfg_k_q) ? wl_word_masked[23:16] : 8'd0;
+  wire [7:0] wb7 = (wl_kc_base + 5'd7 < ps_cfg_k_q) ? wl_word_masked[31:24] : 8'd0;
 
-  reg [5:0] ker_last_w;
-  always @(*) begin
-    case (cfg_k)
-      5'd2:    ker_last_w = 6'd0;
-      5'd3:    ker_last_w = 6'd2;
-      5'd4:    ker_last_w = 6'd3;
-      5'd5:    ker_last_w = 6'd6;
-      5'd6:    ker_last_w = 6'd8;
-      5'd7:    ker_last_w = 6'd12;
-      5'd8:    ker_last_w = 6'd15;
-      5'd9:    ker_last_w = 6'd20;
-      5'd10:   ker_last_w = 6'd24;
-      5'd11:   ker_last_w = 6'd30;
-      5'd12:   ker_last_w = 6'd35;
-      5'd13:   ker_last_w = 6'd42;
-      5'd14:   ker_last_w = 6'd48;
-      5'd15:   ker_last_w = 6'd56;
-      default: ker_last_w = 6'd63;
-    endcase
-  end
+  wire [63:0] wl_row_even = {wb7, wb6, wb5, wb4, wb3, wb2, wb1, wb0};
+  wire [63:0] wl_row_odd  = {wb0, wb1, wb2, wb3, wb4, wb5, wb6, wb7};
 
-  wire is_last_krow  = (k_i == k_minus_1);
-  wire emit_last_cyc = emit_b_oh[3] && |(emit_g_oh & g_last_oh);
+  // --------------------------------------------------------------------------
+  // 2. Global 8-Cycle Window Phase + Per-Row Wave-Pipelined State (rows 0..7)
+  // --------------------------------------------------------------------------
+  reg [2:0]  g_ph;
+  reg        g_running;
+  (* keep = "true" *) reg [2:0] b_ph_lo_q;   // Pre-registered (g_ph + 3'd6) for rows 0..3
+  (* keep = "true" *) reg [2:0] b_ph_hi_q;   // Pre-registered (g_ph + 3'd6) for rows 4..7
+  (* keep = "true" *) reg       latch_win_q; // Pre-registered (g_running && (g_ph == 3'd1))
 
-  // Ready when completely idle, or on final cycle of last krow for 0-bubble handoff
-  assign zbuf_ready = zbuf_ready_q;
-  assign busy       = fetching || emit_active || (tail_cnt != 3'd0);
-  assign tile_ready = !busy || zbuf_ready_q;
+  reg        r_act   [0:7];
+  reg [5:0]  r_row0  [0:7];
+  reg        r_has1  [0:7];
+  reg        r_rb    [0:7];
+  reg        r_cb    [0:7];
+  reg [4:0]  r_wcnt  [0:7];
 
-  // Circular 24-row, 8-beat conflict-free image address generator (addr 0..191)
-  wire [5:0] img_row_sum   = {1'b0, cur_row0_mod24} + {1'b0, k_i};
-  wire [5:0] img_row_sub24 = img_row_sum - 6'd24;
-  wire [4:0] img_row_mod24 = (img_row_sum >= 6'd24) ? img_row_sub24[4:0] : img_row_sum[4:0];
-  wire       f_rd          = fetching && (f_cyc < 5'd8);
+  // Row-0 launch counter
+  reg        l_act;
+  reg [8:0]  l_cyc;
 
-  assign img_rd_en_b0   = f_rd;
-  assign img_rd_en_b1   = f_rd;
-  assign img_rd_addr_b0 = {img_row_mod24, f_cyc[2:0]};
-  assign img_rd_addr_b1 = {img_row_mod24, f_cyc[2:0]};
+  // PE(0,0) psum/valid/swap launch counter + 1-entry pending queue for 0-gap pass overlap
+  reg        pl_act;
+  reg [8:0]  pl_cyc;
+  reg        pl_has1;
+  reg        pl_first;
+  reg        pl_swap;
 
-  // Kernel Port 0 shared read (2-cycle read latency): prime word 0 at (k_i=0, f_cyc=2)
-  wire ker_prime_word0   = fetching && (k_i == 5'd0) && (f_cyc == 5'd2);
-  wire ker_prefetch_next = w_active && (w_idx[7:2] < ker_last_w) && (
-                             ((w_kcyc < k_minus_1) && (w_idx[1:0] == 2'd2)) ||
-                             ((w_kcyc == t_krow_m1) && (w_idx[1:0] == 2'd3))
-                           );
+  reg        pl_pend;
+  reg [8:0]  pl_pend_cyc;
+  reg        pl_pend_has1;
+  reg        pl_pend_first;
+  reg        pl_pend_swap;
 
-  assign ker_rd_en   = ker_prime_word0 || ker_prefetch_next;
-  assign ker_rd_addr = ker_prime_word0 ? 8'd0 : ({2'b00, w_idx[7:2]} + 8'd1);
+  wire [4:0] win_need   = ps_win_need_q;
+  wire [8:0] l_last_cyc = ps_l_last_cyc_q;
 
-  reg [7:0] reg_w_byte;
-  always @(*) begin
-    case (w_idx[1:0])
-      2'd0: reg_w_byte = w_word_reg[7:0];
-      2'd1: reg_w_byte = w_word_reg[15:8];
-      2'd2: reg_w_byte = w_word_reg[23:16];
-      2'd3: reg_w_byte = w_word_reg[31:24];
-    endcase
-  end
-  wire [7:0] cur_w_byte = ker_rd_d2 ? ker_dout[7:0] : reg_w_byte;
+  wire       pl_done_now = pl_act && (pl_cyc == ps_pl_done_cyc_q);
 
-  // Glitch-free explicit one-hot AND-OR word-reload muxes
-  wire [31:0] lo_e0 = ({32{emit_g_oh[0]}} & buf1) | ({32{emit_g_oh[1]}} & buf2) |
-                      ({32{emit_g_oh[2]}} & buf3) | ({32{emit_g_oh[3]}} & buf4) |
-                      ({32{emit_g_oh[4]}} & buf5);
-  wire [31:0] lo_e1 = ({32{emit_g_oh[0]}} & buf3) | ({32{emit_g_oh[1]}} & buf4) |
-                      ({32{emit_g_oh[2]}} & buf5) | ({32{emit_g_oh[3]}} & buf6) |
-                      ({32{emit_g_oh[4]}} & buf7);
-  wire [31:0] lo_e2 = ({32{emit_g_oh[0]}} & buf5) | ({32{emit_g_oh[1]}} & buf6) |
-                      ({32{emit_g_oh[2]}} & buf7) | ({32{emit_g_oh[3]}} & buf8) |
-                      ({32{emit_g_oh[4]}} & buf9);
-  wire [31:0] lo_e3 = ({32{emit_g_oh[0]}} & buf7) | ({32{emit_g_oh[1]}} & buf8) |
-                      ({32{emit_g_oh[2]}} & buf9) | ({32{emit_g_oh[3]}} & buf10) |
-                      ({32{emit_g_oh[4]}} & buf11);
+  // Ready to accept pass_start on this cycle:
+  //   - Row 0 window launch finished (or finishing right now on g_ph==7)
+  //   - pl_act idle (or finishing right now)
+  //   - Aligned to g_ph == 7 (or g_running == 0)
+  assign pass_slot_ok   = (!l_act || (l_cyc == l_last_cyc))
+                          && !pl_pend
+                          && (!g_running || (g_ph == 3'd7));
 
-  wire [31:0] hi_e4 = ({32{g_hi_oh[0]}} & buf9)  | ({32{g_hi_oh[1]}} & buf10) |
-                      ({32{g_hi_oh[2]}} & buf11) | ({32{g_hi_oh[3]}} & buf12) |
-                      ({32{g_hi_oh[4]}} & buf13);
-  wire [31:0] hi_e5 = ({32{g_hi_oh[0]}} & buf11) | ({32{g_hi_oh[1]}} & buf12) |
-                      ({32{g_hi_oh[2]}} & buf13) | ({32{g_hi_oh[3]}} & buf14) |
-                      ({32{g_hi_oh[4]}} & buf15);
-  wire [31:0] hi_e6 = ({32{g_hi_oh[0]}} & buf13) | ({32{g_hi_oh[1]}} & buf14) |
-                      ({32{g_hi_oh[2]}} & buf15);
-  wire [31:0] hi_e7 = ({32{g_hi_oh[0]}} & buf15);
+  assign row0_idle      = !l_act;
+  assign psum_rd_busy   = pl_act && !pl_first && (pl_cyc < ps_psum_end_cyc_q);
+  assign any_row_active = l_act || pl_act || pl_pend
+                          || r_act[0] || r_act[1] || r_act[2] || r_act[3]
+                          || r_act[4] || r_act[5] || r_act[6] || r_act[7];
 
-  assign px_west_bus = {
-    sr_w7[7:0], sr_w6[7:0], sr_w5[7:0], sr_w4[7:0],
-    sr_w3[7:0], sr_w2[7:0], sr_w1[7:0], sr_w0[7:0]
-  };
-  assign px_east_bus = {
-    sr_e7[7:0], sr_e6[7:0], sr_e5[7:0], sr_e4[7:0],
-    sr_e3[7:0], sr_e2[7:0], sr_e1[7:0], sr_e0[7:0]
-  };
+  // Prefetch request at g_ph = 0..7 for row r_req = g_ph
+  wire [2:0] r_req    = g_ph;
+  wire       req_act  = g_running && r_act[r_req] && (r_wcnt[r_req] < win_need);
+  wire [5:0] wcol_req = {4'b0000, r_cb[r_req], 1'b0} + {1'b0, r_wcnt[r_req]};
+  wire [6:0] img_r_e  = split_mode
+                        ? ({1'b0, r_row0[r_req]} + (r_req[2] ? 7'd2 : 7'd0) + {5'd0, r_req[1:0]})
+                        : ({1'b0, r_row0[r_req]} + {3'b000, r_rb[r_req], r_req});
+  wire [6:0] img_r_o  = img_r_e + 7'd1;
 
+  wire       kr_req_ok = split_mode ? ({3'b000, r_req[1:0]} < ps_cfg_k_q) : ({1'b0, r_rb[r_req], r_req} < ps_cfg_k_q);
+  wire       e_in_o    = (!split_mode || !r_req[2]) ? 1'b1          : ({1'b0, r_row0[r_req]} + 7'd2 < {1'b0, ps_cfg_o_q});
+  wire       o_in_o    = (!split_mode || !r_req[2]) ? r_has1[r_req] : ({1'b0, r_row0[r_req]} + 7'd3 < {1'b0, ps_cfg_o_q});
+  wire req_e_ok = req_act && kr_req_ok && e_in_o && (wcol_req < 6'd16) && (img_r_e < ps_cfg_n_q);
+  wire req_o_ok = req_act && kr_req_ok && o_in_o && (wcol_req < 6'd16) && (img_r_o < ps_cfg_n_q);
+
+  assign img_rd1_en   = req_e_ok;
+  assign img_rd1_addr = {img_r_e[3:0], wcol_req[3:0]};
+  assign img_rd0_en   = req_o_ok;
+  assign img_rd0_addr = {img_r_o[3:0], wcol_req[3:0]};
+  // Assert img_p0_busy 1 cycle ahead (when en=1) because input_aligner registers img_wr_en;
+  // when stalled (en=0), hold req_o_ok so frozen reads are never clobbered.
+  wire [2:0] r_req_nxt = g_running ? (g_ph + 3'd1) : 3'd0;
+  wire       kr_nxt_ok = split_mode ? ({3'b000, r_req_nxt[1:0]} < ps_cfg_k_q) : ({1'b0, r_rb[r_req_nxt], r_req_nxt} < ps_cfg_k_q);
+  wire       o_nxt_ok  = (!split_mode || !r_req_nxt[2]) ? r_has1[r_req_nxt] : ({1'b0, r_row0[r_req_nxt]} + 7'd3 < {1'b0, ps_cfg_o_q});
+  wire       req_o_nxt = pass_start ? cmd_has_row1 :
+                         (g_running && (g_ph != 3'd7))
+                         ? (r_act[r_req_nxt] && kr_nxt_ok && o_nxt_ok && (r_wcnt[r_req_nxt] < win_need))
+                         : (g_running && l_act && (l_cyc != l_last_cyc) && r_has1[0] && (split_mode || ({1'b0, r_rb[0], 3'd0} < ps_cfg_k_q)));
+  assign row_wait_stall = 1'b0;
+  assign img_p0_busy    = en ? req_o_nxt : req_o_ok;
+
+  reg       ret1_e_v, ret2_e_v;
+  reg       ret1_o_v, ret2_o_v;
+  reg [2:0] ret1_r,   ret2_r;
+
+  reg [31:0] px_cur_e [0:7];
+  reg [31:0] px_nxt_e [0:7];
+  reg [31:0] px_cur_o [0:7];
+  reg [31:0] px_nxt_o [0:7];
+
+  // Active byte selection: window starts at g_ph == 2 -> b_ph = (g_ph + 6)[2:0]
+  // Fanout-split pre-registered copies drive rows 0..3 and 4..7 independently.
+  genvar gr;
+  generate
+    for (gr = 0; gr < 8; gr = gr + 1) begin : gen_px_mux
+      wire [2:0]  b_ph_r = (gr < 4) ? b_ph_lo_q : b_ph_hi_q;
+      wire [1:0]  bsel_r = b_ph_r[2:1];
+      wire        osel_r = b_ph_r[0];
+      wire [31:0] w_sel  = osel_r ? px_cur_o[gr] : px_cur_e[gr];
+      wire [7:0]  b_sel  = (bsel_r == 2'd0) ? w_sel[7:0]   :
+                           (bsel_r == 2'd1) ? w_sel[15:8]  :
+                           (bsel_r == 2'd2) ? w_sel[23:16] : w_sel[31:24];
+      assign px_edge_bus[8*gr +: 8] = b_sel;
+    end
+  endgenerate
+
+  // PE(0,0) psum_rd / sa_valid_in / sa_swap_in timing (with 1-cycle prod_q in pe.v)
+  wire       pr_in_range = pl_act && !pl_first && (pl_cyc >= 9'd15) && (pl_cyc < ps_psum_end_cyc_q);
+  wire [8:0] pr_t        = pl_cyc - 9'd15;
+  assign psum_rd_en  = pr_in_range && ((pr_t[0] == 1'b0) || pl_has1);
+  assign psum_rd_idx = {pr_t[0], pr_t[6:1]};
+
+  wire       sa_in_range = pl_act && (pl_cyc >= 9'd17) && (pl_cyc < ps_pl_done_cyc_q);
+  wire [8:0] sa_t        = pl_cyc - 9'd17;
+  wire       sa_v_next   = sa_in_range && ((sa_t[0] == 1'b0) || pl_has1);
+  wire       sa_sw_next  = pl_act && (pl_cyc == 9'd16) && pl_swap;
+
+  integer i;
   always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      fetching       <= 1'b0;
-      k_i            <= 5'd0;
-      f_cyc          <= 5'd0;
-      zbuf_ready_q   <= 1'b0;
-      emit_active    <= 1'b0;
-      emit_b_oh      <= 4'b0001;
-      emit_g_oh      <= 5'b00001;
-      g_hi_oh        <= 5'b00001;
-      hi_reload_en_q <= 1'b0;
-      tail_cnt       <= 3'd0;
-      ret_v1         <= 1'b0;
-      ret_b1         <= 3'd0;
-      ret_we_oh      <= 8'd0;
-      ker_prime_d1   <= 1'b0;
-      ker_rd_d1      <= 1'b0;
-      ker_rd_d2      <= 1'b0;
-      w_active       <= 1'b0;
-      w_ki           <= 5'd0;
-      w_kcyc         <= 5'd0;
-      w_idx          <= 8'd0;
-      w_valid        <= 1'b0;
-      w_last_mac     <= 1'b0;
+      wl_active   <= 1'b0; wl_cyc <= 5'd0; wl_rb <= 1'b0; wl_cb <= 1'b0;
+      wl_lo_word  <= 32'd0;
+      w_shift_en  <= 1'b0; w_load_bus <= 64'd0;
+      g_ph        <= 3'd0; g_running <= 1'b0;
+      b_ph_lo_q         <= 3'd6; b_ph_hi_q <= 3'd6;
+      latch_win_q       <= 1'b0;
+      ps_split_q        <= 1'b1;
+      ps_cfg_k_q        <= 5'd3;
+      ps_cfg_o_q        <= 6'd14;
+      ps_cfg_n_q        <= 7'd16;
+      ps_win_need_q     <= 5'd4;
+      ps_l_last_cyc_q   <= 9'd31;
+      ps_pl_done_cyc_q  <= 9'd45;
+      ps_psum_end_cyc_q <= 9'd43;
+      l_act       <= 1'b0; l_cyc <= 9'd0;
+      pl_act      <= 1'b0; pl_cyc <= 9'd0;
+      pl_pend     <= 1'b0; pl_pend_cyc <= 9'd0;
+      pl_has1     <= 1'b0; pl_first <= 1'b0; pl_swap <= 1'b0;
+      pl_pend     <= 1'b0; pl_pend_cyc <= 9'd0;
+      pl_pend_has1 <= 1'b0; pl_pend_first <= 1'b0; pl_pend_swap <= 1'b0;
+      ret1_e_v    <= 1'b0; ret2_e_v <= 1'b0;
+      ret1_o_v    <= 1'b0; ret2_o_v <= 1'b0;
+      ret1_r      <= 3'd0; ret2_r   <= 3'd0;
+      sa_valid_in <= 1'b0; sa_swap_in <= 1'b0; sa_psum_in <= 24'd0;
+      for (i = 0; i < 8; i = i + 1) begin
+        r_act[i] <= 1'b0; r_row0[i] <= 6'd0; r_has1[i] <= 1'b0;
+        r_rb[i]  <= 1'b0; r_cb[i]   <= 1'b0; r_wcnt[i] <= 5'd0;
+        px_cur_e[i] <= 32'd0; px_nxt_e[i] <= 32'd0;
+        px_cur_o[i] <= 32'd0; px_nxt_o[i] <= 32'd0;
+      end
     end else if (job_clear) begin
-      fetching       <= 1'b0;
-      k_i            <= 5'd0;
-      f_cyc          <= 5'd0;
-      zbuf_ready_q   <= 1'b0;
-      emit_active    <= 1'b0;
-      emit_b_oh      <= 4'b0001;
-      emit_g_oh      <= 5'b00001;
-      g_hi_oh        <= 5'b00001;
-      hi_reload_en_q <= 1'b0;
-      tail_cnt       <= 3'd0;
-      ret_v1         <= 1'b0;
-      ret_b1         <= 3'd0;
-      ret_we_oh      <= 8'd0;
-      ker_prime_d1   <= 1'b0;
-      ker_rd_d1      <= 1'b0;
-      ker_rd_d2      <= 1'b0;
-      w_active       <= 1'b0;
-      w_ki           <= 5'd0;
-      w_kcyc         <= 5'd0;
-      w_idx          <= 8'd0;
-      w_valid        <= 1'b0;
-      w_last_mac     <= 1'b0;
+      wl_active   <= 1'b0; wl_cyc <= 5'd0;
+      w_shift_en  <= 1'b0;
+      g_ph        <= 3'd0; g_running <= 1'b0;
+      b_ph_lo_q         <= 3'd6; b_ph_hi_q <= 3'd6;
+      latch_win_q       <= 1'b0;
+      ps_split_q        <= (cfg_k <= 5'd4);
+      ps_cfg_k_q        <= cfg_k;
+      ps_cfg_o_q        <= cfg_o;
+      ps_cfg_n_q        <= cfg_n;
+      ps_win_need_q     <= win_need_init;
+      ps_l_last_cyc_q   <= {win_need_init, 3'b000} - 9'd1;
+      ps_pl_done_cyc_q  <= 9'd17 + two_o_init;
+      ps_psum_end_cyc_q <= 9'd15 + two_o_init;
+      l_act       <= 1'b0; l_cyc <= 9'd0;
+      pl_act      <= 1'b0; pl_cyc <= 9'd0;
+      ret1_e_v    <= 1'b0; ret2_e_v <= 1'b0;
+      ret1_o_v    <= 1'b0; ret2_o_v <= 1'b0;
+      sa_valid_in <= 1'b0; sa_swap_in <= 1'b0; sa_psum_in <= 24'd0;
+      for (i = 0; i < 8; i = i + 1) begin
+        r_act[i] <= 1'b0; r_wcnt[i] <= 5'd0;
+      end
     end else if (en) begin
-      ret_we_oh <= ret_v1 ? (8'b0000_0001 << ret_b1) : 8'd0;
-
-      if (fetching) begin
-        ret_v1       <= f_rd;
-        ret_b1       <= f_cyc[2:0];
-        zbuf_ready_q <= is_last_krow && (f_cyc == t_krow_m2);
-
-        if (f_cyc == t_krow_m1) begin
-          f_cyc <= 5'd0;
-          if (is_last_krow) begin
-            k_i <= 5'd0;
-            if (!tile_start) begin
-              fetching <= 1'b0;
-            end
+      // 1. Independent Weight Shadow Loader
+      w_shift_en <= 1'b0;
+      if (wload_start) begin
+        wl_active <= 1'b1;
+        wl_cyc    <= 5'd0;
+        wl_rb     <= wload_rb;
+        wl_cb     <= wload_cb;
+      end else if (wl_active) begin
+        if (wl_ret_vld) begin
+          if (!wl_ret_hi) begin
+            wl_lo_word <= wl_word_masked;
           end else begin
-            k_i <= k_i + 5'd1;
+            w_load_bus <= wl_r_ret[0] ? wl_row_odd : wl_row_even;
+            w_shift_en <= 1'b1;
+          end
+        end
+        if (wl_cyc == 5'd18) wl_active <= 1'b0;
+        else                 wl_cyc    <= wl_cyc + 5'd1;
+      end
+
+      // 2. Pixel Prefetch Return Pipeline
+      ret1_e_v <= req_e_ok;
+      ret1_o_v <= req_o_ok;
+      ret1_r   <= r_req;
+      ret2_e_v <= ret1_e_v;
+      ret2_o_v <= ret1_o_v;
+      ret2_r   <= ret1_r;
+
+      if (g_running) begin
+        px_nxt_e[ret2_r] <= ret2_e_v ? img_dout1 : 32'd0;
+        px_nxt_o[ret2_r] <= ret2_o_v ? img_dout0 : 32'd0;
+      end
+
+      // Latch full 8-row window at g_ph == 1 (with row 7 direct bypass)
+      if (latch_win_q) begin
+        for (i = 0; i < 7; i = i + 1) begin
+          px_cur_e[i] <= px_nxt_e[i];
+          px_cur_o[i] <= px_nxt_o[i];
+        end
+        px_cur_e[7] <= ret2_e_v ? img_dout1 : 32'd0;
+        px_cur_o[7] <= ret2_o_v ? img_dout0 : 32'd0;
+      end
+
+      // 3. Global phase & per-row descriptor shift at g_ph == 7
+      if (pass_start) begin
+        if (!g_running) begin
+          g_running   <= 1'b1;
+          g_ph        <= 3'd0;
+          b_ph_lo_q   <= 3'd6;
+          b_ph_hi_q   <= 3'd6;
+          latch_win_q <= 1'b0;
+          for (i = 0; i < 8; i = i + 1) begin
+            px_cur_e[i] <= 32'd0; px_cur_o[i] <= 32'd0;
+            px_nxt_e[i] <= 32'd0; px_nxt_o[i] <= 32'd0;
           end
         end else begin
-          f_cyc <= f_cyc + 5'd1;
+          g_ph        <= g_ph + 3'd1;
+          b_ph_lo_q   <= b_ph_lo_q + 3'd1;
+          b_ph_hi_q   <= b_ph_hi_q + 3'd1;
+          latch_win_q <= (g_ph == 3'd0);
         end
-      end else begin
-        ret_v1       <= 1'b0;
-        zbuf_ready_q <= 1'b0;
-        if (!emit_active && (tail_cnt == 3'd0) && tile_start) begin
-          fetching <= 1'b1;
-          k_i      <= 5'd0;
-          f_cyc    <= 5'd0;
-        end
-      end
 
-      if (emit_active) begin
-        if (emit_last_cyc) begin
-          emit_b_oh      <= 4'b0001;
-          emit_g_oh      <= 5'b00001;
-          g_hi_oh        <= g_last_oh;
-          hi_reload_en_q <= 1'b1;
-          if (!fetching) begin
-            emit_active <= 1'b0;
-            tail_cnt    <= 3'd4;
+        l_act    <= 1'b1;
+        l_cyc    <= 9'd0;
+
+        if (g_running) begin
+          for (i = 7; i >= 1; i = i - 1) begin
+            r_act[i]  <= r_act[i-1];
+            r_row0[i] <= r_row0[i-1];
+            r_has1[i] <= r_has1[i-1];
+            r_rb[i]   <= r_rb[i-1];
+            r_cb[i]   <= r_cb[i-1];
+            r_wcnt[i] <= r_wcnt[i-1];
           end
-        end else if (emit_b_oh[3]) begin
-          emit_b_oh      <= 4'b0001;
-          emit_g_oh      <= {emit_g_oh[3:0], 1'b0};
-          g_hi_oh        <= emit_g_oh;
-          hi_reload_en_q <= 1'b1;
-        end else begin
-          emit_b_oh      <= {emit_b_oh[2:0], 1'b0};
         end
-      end else if (tail_cnt != 3'd0) begin
-        tail_cnt <= tail_cnt - 3'd1;
-        if (tail_cnt == 3'd1) begin
-          emit_b_oh      <= 4'b0001;
-          emit_g_oh      <= 5'b00001;
-          hi_reload_en_q <= 1'b0;
-        end else begin
-          emit_b_oh      <= {emit_b_oh[2:0], 1'b0};
+        r_act[0]  <= 1'b1;
+        r_row0[0] <= cmd_row0;
+        r_has1[0] <= cmd_has_row1;
+        r_rb[0]   <= cmd_rb;
+        r_cb[0]   <= cmd_cb;
+        r_wcnt[0] <= 5'd0;
+      end else if (g_running) begin
+        g_ph        <= g_ph + 3'd1;
+        b_ph_lo_q   <= b_ph_lo_q + 3'd1;
+        b_ph_hi_q   <= b_ph_hi_q + 3'd1;
+        latch_win_q <= (g_ph == 3'd0);
+
+        if (g_ph == 3'd7) begin
+          for (i = 7; i >= 1; i = i - 1) begin
+            r_act[i]  <= r_act[i-1];
+            r_row0[i] <= r_row0[i-1];
+            r_has1[i] <= r_has1[i-1];
+            r_rb[i]   <= r_rb[i-1];
+            r_cb[i]   <= r_cb[i-1];
+            r_wcnt[i] <= r_wcnt[i-1];
+          end
+          if (l_act && (l_cyc != l_last_cyc)) begin
+            r_act[0]  <= 1'b1;
+            r_wcnt[0] <= r_wcnt[0] + 5'd1;
+          end else begin
+            r_act[0]  <= 1'b0;
+            r_wcnt[0] <= 5'd0;
+          end
         end
-      end else if (fetching && (k_i == 5'd0) && (f_cyc == 5'd3)) begin
-        emit_active    <= 1'b1;
-        emit_b_oh      <= 4'b0001;
-        emit_g_oh      <= 5'b00001;
-        g_hi_oh        <= g_last_oh;
-        hi_reload_en_q <= 1'b0;
+
+        if (l_act) begin
+          if (l_cyc == l_last_cyc) l_act <= 1'b0;
+          else                     l_cyc <= l_cyc + 9'd1;
+        end
+
+        if (!any_row_active && (g_ph == 3'd7)) begin
+          g_running <= 1'b0;
+        end
       end
 
-      ker_prime_d1 <= ker_prime_word0;
-      ker_rd_d1    <= ker_rd_en;
-      ker_rd_d2    <= ker_rd_d1;
-
-      if (ker_prime_d1) begin
-        w_active   <= 1'b1;
-        w_ki       <= 5'd0;
-        w_kcyc     <= 5'd0;
-        w_idx      <= 8'd0;
-        w_valid    <= 1'b0;
-        w_last_mac <= 1'b0;
-      end else if (w_active) begin
-        if (w_kcyc < cfg_k) begin
-          w_valid    <= 1'b1;
-          w_last_mac <= (w_ki == k_minus_1) && (w_kcyc == k_minus_1);
-          w_idx      <= w_idx + 8'd1;
-        end else begin
-          w_valid    <= 1'b0;
-          w_last_mac <= 1'b0;
-        end
-
-        if ((w_ki == k_minus_1) && (w_kcyc == k_minus_1)) begin
-          w_active <= 1'b0;
-          w_kcyc   <= 5'd0;
-          w_ki     <= 5'd0;
-        end else if (w_kcyc == t_krow_m1) begin
-          w_kcyc <= 5'd0;
-          w_ki   <= w_ki + 5'd1;
-        end else begin
-          w_kcyc <= w_kcyc + 5'd1;
+      // 4. PE(0,0) psum/valid/swap launch (with 1-entry pl_pend overlap)
+      if (pl_act && !pl_done_now) begin
+        sa_valid_in <= sa_v_next;
+        sa_swap_in  <= sa_sw_next;
+        sa_psum_in  <= pl_first ? 24'd0 : b1_dout1[23:0];
+        pl_cyc      <= pl_cyc + 9'd1;
+        if (pass_start) begin
+          pl_pend       <= 1'b1;
+          pl_pend_cyc   <= 9'd0;
+          pl_pend_has1  <= cmd_has_row1;
+          pl_pend_first <= cmd_first_pass;
+          pl_pend_swap  <= cmd_swap_w;
+        end else if (pl_pend) begin
+          pl_pend_cyc <= pl_pend_cyc + 9'd1;
         end
       end else begin
-        w_valid    <= 1'b0;
-        w_last_mac <= 1'b0;
-      end
-    end
-  end
-
-  // Pure datapath registers (no async reset, no job_clear)
-  always @(posedge clk) begin
-    if (en) begin
-      if (ret_we_oh[0]) begin buf0  <= img_dout_b0; buf2  <= img_dout_b1; end
-      if (ret_we_oh[1]) begin buf1  <= img_dout_b0; buf3  <= img_dout_b1; end
-      if (ret_we_oh[2]) begin buf4  <= img_dout_b0; buf6  <= img_dout_b1; end
-      if (ret_we_oh[3]) begin buf5  <= img_dout_b0; buf7  <= img_dout_b1; end
-      if (ret_we_oh[4]) begin buf8  <= img_dout_b0; buf10 <= img_dout_b1; end
-      if (ret_we_oh[5]) begin buf9  <= img_dout_b0; buf11 <= img_dout_b1; end
-      if (ret_we_oh[6]) begin buf12 <= img_dout_b0; buf14 <= img_dout_b1; end
-      if (ret_we_oh[7]) begin buf13 <= img_dout_b0; buf15 <= img_dout_b1; end
-
-      sr_w0 <= {sr_e0[7:0], sr_w0[31:8]}; sr_e0 <= {8'd0, sr_e0[31:8]};
-      sr_w1 <= {sr_e1[7:0], sr_w1[31:8]}; sr_e1 <= {8'd0, sr_e1[31:8]};
-      sr_w2 <= {sr_e2[7:0], sr_w2[31:8]}; sr_e2 <= {8'd0, sr_e2[31:8]};
-      sr_w3 <= {sr_e3[7:0], sr_w3[31:8]}; sr_e3 <= {8'd0, sr_e3[31:8]};
-      sr_w4 <= {sr_e4[7:0], sr_w4[31:8]}; sr_e4 <= {8'd0, sr_e4[31:8]};
-      sr_w5 <= {sr_e5[7:0], sr_w5[31:8]}; sr_e5 <= {8'd0, sr_e5[31:8]};
-      sr_w6 <= {sr_e6[7:0], sr_w6[31:8]}; sr_e6 <= {8'd0, sr_e6[31:8]};
-      sr_w7 <= {sr_e7[7:0], sr_w7[31:8]}; sr_e7 <= {8'd0, sr_e7[31:8]};
-
-      if (emit_active) begin
-        if (emit_b_oh[0]) begin
-          if (emit_g_oh[0]) sr_w0 <= buf0;
-          sr_e0 <= lo_e0;
+        sa_valid_in <= 1'b0;
+        sa_swap_in  <= 1'b0;
+        if (pl_pend) begin
+          pl_act   <= 1'b1;
+          pl_cyc   <= pl_pend_cyc + 9'd1;
+          pl_has1  <= pl_pend_has1;
+          pl_first <= pl_pend_first;
+          pl_swap  <= pl_pend_swap;
+          pl_pend  <= 1'b0;
+        end else if (pass_start) begin
+          pl_act   <= 1'b1;
+          pl_cyc   <= 9'd0;
+          pl_has1  <= cmd_has_row1;
+          pl_first <= cmd_first_pass;
+          pl_swap  <= cmd_swap_w;
+        end else begin
+          pl_act <= 1'b0;
         end
-        if (emit_b_oh[1]) begin
-          if (emit_g_oh[0]) sr_w1 <= buf2;
-          sr_e1 <= lo_e1;
-        end
-        if (emit_b_oh[2]) begin
-          if (emit_g_oh[0]) sr_w2 <= buf4;
-          sr_e2 <= lo_e2;
-        end
-        if (emit_b_oh[3]) begin
-          if (emit_g_oh[0]) sr_w3 <= buf6;
-          sr_e3 <= lo_e3;
-        end
-      end
-
-      if (hi_reload_en_q) begin
-        if (emit_b_oh[0]) begin
-          if (g_hi_oh[0]) sr_w4 <= buf8;
-          sr_e4 <= hi_e4;
-        end
-        if (emit_b_oh[1]) begin
-          if (g_hi_oh[0]) sr_w5 <= buf10;
-          sr_e5 <= hi_e5;
-        end
-        if (emit_b_oh[2]) begin
-          if (g_hi_oh[0]) sr_w6 <= buf12;
-          sr_e6 <= hi_e6;
-        end
-        if (emit_b_oh[3]) begin
-          if (g_hi_oh[0]) sr_w7 <= buf14;
-          sr_e7 <= hi_e7;
-        end
-      end
-
-      if ((zbuf_ready_q || !busy) && tile_start) begin
-        cur_row0_mod24 <= tile_row0_mod24;
-      end
-
-      if (ker_rd_d2) begin
-        w_word_reg <= ker_dout;
-      end
-
-      if (ker_prime_d1) begin
-        w_byte <= 8'd0;
-      end else if (w_active && (w_kcyc < cfg_k)) begin
-        w_byte <= cur_w_byte;
-      end else begin
-        w_byte <= 8'd0;
       end
     end
   end

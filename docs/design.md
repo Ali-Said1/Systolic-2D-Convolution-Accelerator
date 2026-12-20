@@ -1,418 +1,209 @@
 # Design Document — 2D Convolution Systolic Accelerator (CMPG307, Fall 2026)
 
-**Project:** CMPG307 VLSI Course Project — Convolution Accelerator (RTL to GDS, sky130A)
+**Project:** CMPG307 VLSI Course Project — Convolution Accelerator (RTL to GDS, sky130A)  
 **Team repo:** `Systolic-2D-Convolution-Accelerator`  
 **Top module:** `conv_accel` (Verilog-2005), `rtl/conv_accel.v`  
-**Process / flow:** sky130A PDK, LibreLane 3.0.14, typical corner  
+**Process / flow:** sky130A PDK, LibreLane 3.0.14, typical corner (`nom_tt_025C_1v80`)  
+**Submitted run:** `finalllllll_13p5_sm6p5_dly5_hm27` (`final/metrics.json`)  
 **Required per:** project handout §13 Table 2 (`docs/design.md`) and §5/§6/§7/§8
 
-This document records every design decision, states whether it is **fixed by the project
-specification** or **taken from a research paper / authoritative source**, cites the exact
-part of the source, links the full paper, and shows where each decision is implemented in
-the RTL.
-
 ---
 
-## Source papers & authoritative references (full links)
+## Source Papers & Authoritative References
 
 | # | Source | Role in this design | Link |
-|---|--------|--------------------|------|
-| S1 | V. Dumoulin & F. Visin, "A guide to convolution arithmetic for deep learning," 2016 | Convolution arithmetic (output size, MAC count, tiling/halo), kernel-not-flipped convention | https://arxiv.org/abs/1603.07285 (DOI 10.48550/arXiv.1603.07285) |
-| S2 | N. P. Jouppi et al., "In-Datacenter Performance Analysis of a Tensor Processing Unit," ISCA 2017 | 256×256 systolic array of 8-bit MACs — scaled down here to 8×8 | https://arxiv.org/abs/1704.04760 (DOI 10.48550/arXiv.1704.04760) |
-| S3 | H. Genc et al., "Gemmini: Enabling Systematic Deep-Learning Architecture Evaluation via Full-Stack Integration," DAC 2021 (arXiv 2019) | Systolic-array dataflows: output-stationary / weight-stationary, identical neighbour-only PEs | https://arxiv.org/abs/1911.09925 (DOI 10.48550/arXiv.1911.09925) |
-| S4 | B. Jacob et al., "Quantization and Training of Neural Networks for Efficient Integer-Arithmetic-Only Inference," CVPR 2018 (arXiv 2017) | Integer-only rescaling `out = min(round(acc·M/2ˢ), 255)`, round-half-up, saturation | https://arxiv.org/abs/1712.05877 (DOI 10.48550/arXiv.1712.05877) |
-| S5 | H. T. Kung, "Why Systolic Architectures?," IEEE Computer, vol. 15, no. 1, 1982 | Systolic array definition: identical cells, data to neighbours only, one PE hop/cycle, data reuse | cited in project handout §4 References |
-| S6 | Y.-H. Chen, J. Emer, V. Sze, "Eyeriss: A Spatial Architecture for Energy-Efficient Dataflow for Convolutional Neural Networks," ISCA 2016 | Row-stationary / output-stationary / weight-stationary CNN dataflows | cited in project handout §4 References |
-| S7 | Arm, AMBA AXI4-Stream Protocol Specification (IHI 0051), §2 handshake process | valid/ready stream handshake (TVALID/TREADY) | https://developer.arm.com/documentation/ihi0051/latest |
-| S8 | AMD, Vitis HLS User Guide (UG1399), Block-Level Control Protocols | start/ready/done block-level job control protocol | https://docs.amd.com/r/2022.2-English/ug1399-vitis-hls/Block-Level-Control-Protocols |
-| S9 | VLSIDA/OpenRAM PR #306: "Do not emit an input max_transition below the library default" | SRAM .lib max_transition fix (0.04 → 0.5 ns), RSZ-0090 | https://github.com/VLSIDA/OpenRAM/pull/306 |
-| S10 | VLSIDA/sky130_sram_macros issue #4 | sky130 SRAM max_transition on addr/wmask pins | https://github.com/VLSIDA/sky130_sram_macros/issues/4 |
-| S11 | LibreLane 3.0.14 docs, "Using Macros" | SRAM macro integration (LEF/GDS/.lib, power pins) | https://github.com/librelane/librelane/blob/3.0.14/docs/source/usage/using_macros.md |
+|---|---|---|---|
+| S1 | V. Dumoulin & F. Visin, "A guide to convolution arithmetic for deep learning," 2016 | Convolution arithmetic (output size, MAC count, tiling/halo), kernel-not-flipped convention | https://arxiv.org/abs/1603.07285 |
+| S2 | N. P. Jouppi et al., "In-Datacenter Performance Analysis of a Tensor Processing Unit," ISCA 2017 | Weight-stationary systolic array of 8-bit MACs (256×256 scaled down here to 8×8) | https://arxiv.org/abs/1704.04760 |
+| S3 | H. Genc et al., "Gemmini: Enabling Systematic Deep-Learning Architecture Evaluation via Full-Stack Integration," DAC 2021 | Systolic-array dataflows (weight-stationary / output-stationary), identical neighbour-only PEs | https://arxiv.org/abs/1911.09925 |
+| S4 | B. Jacob et al., "Quantization and Training of Neural Networks for Efficient Integer-Arithmetic-Only Inference," CVPR 2018 | Integer-only rescaling `out = min(round(acc·M/2ˢ), 255)`, round-half-up, saturation | https://arxiv.org/abs/1712.05877 |
+| S5 | H. T. Kung, "Why Systolic Architectures?," *IEEE Computer*, vol. 15, no. 1, 1982 | Systolic array discipline: identical cells, nearest-neighbour only, one PE hop/cycle, data reuse | Cited in project handout §4 |
+| S6 | Y.-H. Chen, J. Emer, V. Sze, "Eyeriss: A Spatial Architecture for Energy-Efficient Dataflow for Convolutional Neural Networks," ISCA 2016 | CNN spatial dataflows and data-reuse analysis | Cited in project handout §4 |
+| S7 | Arm, *AMBA AXI4-Stream Protocol Specification* (IHI 0051), §2 handshake process | `valid`/`ready` stream handshake (`TVALID`/`TREADY`) | https://developer.arm.com/documentation/ihi0051/latest |
+| S8 | AMD, *Vitis HLS User Guide* (UG1399), Block-Level Control Protocols | `start`/`ready`/`done` block-level job control protocol | https://docs.amd.com/r/2022.2-English/ug1399-vitis-hls/Block-Level-Control-Protocols |
+| S9 | VLSIDA/OpenRAM PR #306: "Do not emit an input max_transition below the library default" | SRAM `.lib` `max_transition` fix (`0.04 → 0.5 ns`), resolves `RSZ-0090` | https://github.com/VLSIDA/OpenRAM/pull/306 |
+| S10 | VLSIDA/sky130_sram_macros issue #4 | sky130 SRAM `max_transition` on `addr`/`wmask` pins | https://github.com/VLSIDA/sky130_sram_macros/issues/4 |
+| S11 | LibreLane 3.0.14 docs, *Using Macros* | Hard macro integration (`LEF`/`GDS`/`.lib`, PDN macro power pins) | https://github.com/librelane/librelane/blob/3.0.14/docs/source/usage/using_macros.md |
 
 ---
 
-## 1. Compute core — systolic array & PE
+## 1. Compute Core — Wave-Pipelined 8×8 Snaked Weight-Stationary Array
 
-### 1.1 Output-stationary 8×8 systolic array of identical PEs
+### 1.1 Dataflow Choice: 64-PE Snaked Weight-Stationary (WS)
 
-**Decision.** The compute core is exactly one 8×8 = 64-PE systolic array. Every PE is
-identical, exchanges data only with its direct neighbours, only edge PEs talk to the
-outside world, and every value moves exactly one PE per clock cycle.
+**Decision.** The compute core is an **8×8 = 64-PE snaked Weight-Stationary (WS)** systolic array of identical PEs (`rtl/pe.v`, `rtl/systolic_array.v`). Every PE communicates strictly with its direct neighbours (1 hop/cycle, zero broadcast, zero external adders):
 
-**Source.** S5 Kung 1982 defines the systolic array: "a grid of identical PEs... data enter
-at the edges and move through the array like a pulse... every connection between two PEs
-passes through a register, so a value moves exactly one PE per clock cycle... Each value is
-read once and used by every PE it passes: this is data reuse" (project handout §4, "Systolic
-Array"). S3 Gemmini 2021 builds arrays that run output-stationary or weight-stationary with
-neighbour-only connections. S2 Jouppi/TPU 2017 shows the real-world anchor: a 256×256
-systolic array of 8-bit MACs for CNN inference; this project scales that down to 8×8.
+- **Weights stay stationary (`w_reg`)** inside each PE, backed by a **shadow weight register (`w_shadow`)** that shifts North→South down all 8 columns in 8 cycles (`w_shift_en = 1`) while the previous pass computes.
+- **Wave-pipelined swap (`swap_in`)**: enters 1 cycle ahead of `psum_in` so `w_reg <= w_shadow` activates on the exact first pixel of the next pass with **0 flush cycles**.
+- **Partial sums (`psum`, 24-bit) snake** through the grid: enter `PE(0,0)`, move East on even rows, step South at col 7, move West on odd rows, step South at col 0, and exit `PE(7,0)` (or split into two 4×8 chains for `K ≤ 4`).
+- **Pixels contra-flow** along each row (enter East on even rows → flow West; enter West on odd rows → flow East) so each pixel meets its stationary weight at the exact partial-sum cycle.
 
-**Mapping to this project (output-stationary).** Each PE keeps its **partial sum (`acc`)** in
-place (stationary) and accumulates `acc += pixel × weight`; pixels flow east (west edge in),
-weights flow south/north (14-stage north skew chain), partial sums leave only when complete
-(shift-up drain out of Row 0). This matches S3's output-stationary column: "partial sum
-stays in the PE; pixels and weights move; suited to: each output needs many MACs, sums leave
-only when complete" (handout §4 "Dataflow" table).
+**Why WS over OS (with numbers).** Compared to our earlier Output-Stationary (OS) 3-SRAM baseline (`opt8_14.5ns`: `22,185` cycles on `p6`, `53.505 mW`, `10.308 µJ`), the wave-pipelined snaked WS array:
+- Cuts `p6` (`N=64, K=3` + `N=64, K=16`) cycles from `22,185` → **`16,015` cycles (-27.8%)** with 0-flush pass handoffs and dual-chain `split_mode` for `K ≤ 4`.
+- Eliminates PE accumulator drain muxes (`66 FFs/PE` vs `84 FFs/PE` in pipelined OS → `4,113` total array FFs).
+- Drops total power from `53.505 mW` → **`31.709 mW` (-40.7%)** and Energy from `10.308 µJ` → **`4.464 µJ` (-56.7%)**.
 
-**Handout-fixed:** compute core must be exactly 8×8 identical PEs; nearest-neighbour only; one
-PE hop/cycle; every convolution MAC inside the array (project handout §4 "In this project"
-and §Specification). **Paper-derived:** output-stationary choice and the neighbour-only /
-one-hop-per-cycle discipline (S3, S5).
+**Source.** S2 (TPU weight-stationary 8-bit MAC array), S3 (Gemmini WS/OS dataflows), S5 (Kung nearest-neighbour one-hop/cycle discipline). Fixed by handout §4/§Specification: exactly 8×8 identical PEs, neighbour-only, one hop/cycle, every convolution MAC inside the array.
 
-**Implementation:** `rtl/systolic_array.v` (8×8 `pe` generate grid, 14-stage north weight skew,
-Row-0 drain mux), `rtl/pe.v` (one PE), wired in `rtl/conv_accel.v:230-244`.
+### 1.2 Pipelined 2-Stage PE (`rtl/pe.v`)
 
-### 1.2 PE — 24-bit accumulator, single-cycle 8×8 MAC
+**Decision.** Each PE decouples the 8×8 unsigned multiply from the 24-bit accumulate across two cycles with **zero extra partial-sum registers** because `px_in` arrives 1 cycle ahead of `psum_in`:
+- **Stage 1 (cycle `t`):** `prod_q <= px_in * w_use` (16-bit), `px_out <= px_in` (8-bit).
+- **Stage 2 (cycle `t+1`):** `psum_out <= psum_in + {8'd0, prod_q}` (24-bit), `valid_out <= valid_in`, `swap_out <= swap_in`.
 
-**Decision.** Each PE performs one unsigned 8×8 multiply per cycle into a 24-bit running
-sum (`acc`), with a shadow `drain_reg` for shift-up draining, `last_mac` token, and
-`job_clear` between jobs.
-
-**Source.** S4 Jacob 2018 / the handout §5 require 8-bit pixel × 8-bit weight products summed
-into a full integer accumulator before rescaling. The 24-bit width is a **design calculation,
-not a paper value**: worst-case `K=16` sum = `16² × 255 × 255 = 256 × 65,025 = 16,646,400 <
-2²⁴ − 1 = 16,777,215`, so 24 bits is exact with zero overflow (stated in `rtl/pe.v:4` and
-implementation plan §1.2 "Dataflow").
-
-**Opt8 pipeline split (this team's timing fix).** In `opt8` the 8×8 multiply is registered
-(`prod_q`) into Stage 1 and the 24-bit add into Stage 2, dropping the PE MAC path
-10.17 ns → 8.18 ns at the cost of +1,152 FFs (docs/opt6_vs_opt8_walkthrough.md §3.4). The
-systolic hop tokens (`px_out`, `w_out`, `valid_out`, `last_mac_out`) remain 1 hop/cycle
-unchanged.
-
-**Implementation:** `rtl/pe.v` (Stage-1 `prod_q`, Stage-2 `acc`/`drain_reg`, `valid_p`/`last_mac_p`);
-`rtl/conv_accel.v:249-280` (drain-pair pipeline register).
-
-### 1.3 Scheduling — `t = j + 2c + r`, 14-stage tapped weight skew
-
-**Decision.** Weight stream enters the north edge through a 14-stage tapped shift chain
-(taps at stages 0, 2, 4, …, 14), creating a 2-cycle/column horizontal skew. Pixels enter the
-west edge with 1-cycle/row skew. The rendezvous at PE(r,c) is
-`t = k + (i−1) + (j−1)` in the handout's notation; implemented as `t = j + 2c + r`
-(1-cyc row skew left, 2-cyc col skew top).
-
-**Source.** S5 Kung 1982 one-hop-per-cycle register between PEs is what makes the skew and
-wave deterministic (handout §4 "Systolic Array": "The skew, the wave and the cycle counts all
-follow from this one fact"). The rendezvous math `t = k + (i−1) + (j−1)` is handout §4
-"Step 4: the full 4×4 array". The 2-cycle column skew (taps every 2 stages) is this team's
-mapping to an 8×8 physical grid with a scalar north weight feed.
-
-**Implementation:** `rtl/systolic_array.v:47-69` (14-stage `w_pipe`/`v_pipe`/`lm_pipe`, taps
-`2c−1`), `rtl/ctrl_top.v` shadow-drain hazard guard (`drain_guard_cyc = 17 + 4·R`).
-
-### 1.4 Row-0 shift-up drain
-
-**Decision.** When a tile's MACs complete, each PE snapshots `acc` into `drain_reg` on
-`last_mac` and clears `acc`; Row 0 then shifts its `drain_reg` values upward (south→north)
-out of the array via a 4:1 pair mux (`drain_pair_sel`), 2 pixels/cycle, 32 cycles/tile,
-guarded by `drain_busy`.
-
-**Source.** S5 Kung 1982 / S3 Gemmini: sums "leave [the PE] only when complete" (output-stationary,
-handout §4 dataflow table). The handout §4 "Step 2" notes results "leave through the PE's bottom
-connection as soon as they are complete"; this project instead drains up out of Row 0 — a
-**design choice** (handout §4 "The results still leave once complete; how they leave the array
-is a design choice").
-
-**Opt8 fix.** The drain trigger tap moved from PE(3,7) to PE(4,7) so `shift_up #1` fires at
-P+23, one cycle after PE(7,7)'s Stage-2 `drain_reg` capture at P+22 (docs/opt6_vs_opt8_walkthrough
-§3.5). Zero extra FFs.
-
-**Implementation:** `rtl/systolic_array.v:128-140` (drain mux, `tile_drain_ready` tap at
-`valid_v[47]` = PE(4,7)), `rtl/pe.v:85-89` (`drain_reg` capture on `valid_p&&last_mac_p` else
-`shift_up`), `rtl/ctrl_top.v:135-142` (drain sequencer).
+**Accumulator width calculation.** Worst-case `K = 16` full sum is `16² × 255 × 255 = 16,646,400 < 2²⁴ − 1 = 16,777,215`, so 24 bits is exact with zero overflow.
 
 ---
 
-## 2. Data movement — tiling, halo, large kernels
+## 2. Mapping, Tiling & Large Kernels
 
-### 2.1 Tiling — 1×64 horizontal strip tiles on the 8×8 grid
+### 2.1 Three Automatic Operating Modes (`rtl/ctrl_top.v`)
 
-**Decision.** Output work is split into 1-row × 64-col strip tiles; tile row0 maps to PE row
-`r` producing `out[row0][8r+c]`, c=0..7. `PE(r,c)` computes `out[row0][8r+c]`. Out-of-bounds
-columns (`8r+c ≥ O`) are masked at the output packer. Tile counts: K=3 → 62 tiles; K=16 → 49 tiles.
+`ctrl_top.v` selects the array mapping automatically from latched `cfg_k_q` (`K = 2..16`):
 
-**Source.** S1 Dumoulin & Visin 2016 gives the output-size formula `(N−K+1)²` and per-output
-`K²` MACs (handout §1 "Convolution"). The handout §4 "Convolution on the Array" defines
-tiling: "A T×T tile of outputs needs a (T+K−1)×(T+K−1) block of input pixels. Neighbouring tiles
-share K−1 rows or columns of input" (the halo). Tiling is required because a job has up to
-3,969 outputs (N=64,K=2) against only 64 PEs — a **design choice** left free by the handout.
+| Mode | Condition | Array Mapping | Throughput | Bank 1 Ring Buffer |
+|---|---|---|---|---|
+| **`split_mode`** | `K ≤ 4` | Splits 8×8 array into **two independent 4×8 chains** (`u_rescaler_a` top + `u_rescaler_b` bottom), computing 4 output rows per pass | **2 px/cycle** | 12-slot × 16-word (192 words, `addr 64..255`), packed 4×8b/word |
+| **`mid_mode`** | `5 ≤ K ≤ 8` | Full **8×8 snaked chain** (all `K² ≤ 64` weights resident in one pass) | **1 px/cycle** | 3-slot × 64-word (192 words) for 0-gap back-to-back row-pair launches |
+| **`multi_blk`** | `K > 8` (`9..16`) | **4-pass 8×8 tiled snake** (`2×2` blocks of `8×8` weights = up to 256 weights for `K=16`) with overlapped `wload_early_ok` and stall-safe early `rb=1` launch | **1 px/cycle** per pass | Partial sums accumulated in Bank 1 (`addr 64..191`, 2-row 24-bit psum buffer) |
 
-**Implementation:** `rtl/ctrl_top.v` tile launcher (`tile_start`, `tile_row0`, `next_fetch_row0`
-0..`cfg_o_m1`), `rtl/output_packer.v` OOB masking (`pxN_oob_ok`, `cur_col_a/b <= cfg_o_m1`).
+### 2.2 Wave-Pipelined Serializer & Large Kernels (`rtl/pixel_serializer.v`)
 
-### 2.2 Large kernels (K up to 16 > 64 PEs)
+- Maintains per-row pass descriptors (`row0`, `has_row1`, `rb`, `cb`, `active`, `wcnt`) that shift every 8 cycles from row 0 down to row 7, enabling **0-flush wave-pipelined pass handoffs**.
+- Runs an independent 19-cycle shadow-weight loader on Bank 1 Port 1 (overlapped with Pass 0 when `p_in == 0`).
+- **Large kernels (`K = 9..16`, up to 256 weights > 64 PEs):** partitioned into up to four `8×8` weight blocks (`rb ∈ {0,1}`, `cb ∈ {0,1}`). Pass 0 initializes partial sums; Passes 1–3 read prior 24-bit partial sums from Bank 1, stream them into `PE(0,0)`, and write back updated partial sums (or rescale on the final pass).
 
-**Decision.** A 16×16 kernel = 256 weights > 64 PEs, so weights are streamed serially through
-the 14-stage north skew chain (1 word every 4 cycles, `csb1` idle 75% of the time) rather than
-all resident in the array at once.
-
-**Source.** Handout §4 "Convolution on the Array": "A 16×16 kernel has 256 weights, more than
-the 64 PEs. How this case is handled is a design choice." The serial weight feed through a
-skew chain is the systolic answer (S5 one-hop-per-cycle; S3 Gemmini spatial dataflow).
-
-**Implementation:** `rtl/pixel_serializer.v` kernel unpacker (`w_byte`, `w_valid`, `w_last_mac`,
-`ker_rd_en`, `ker_prefetch_next`), `rtl/systolic_array.v` north weight chain.
+**Source.** S1 (convolution output size `(N−K+1)²`, halo reuse), handout §4 ("Tiling" & "Large kernels").
 
 ---
 
-## 3. Memory — SRAM macros only for bulk data (≤ 8 KB)
+## 3. Memory Hierarchy & SRAM Subsystem (`rtl/sram_subsystem.v`)
 
-### 3.1 Memory hierarchy — registers = working set, SRAM = bulk
+### 3.1 Macros Used & Total Capacity
 
-**Decision.** Flip-flops hold only the working set (operands in the array, weights in PEs,
-accumulators, pipeline/control regs). All bulk data (image rows, kernel, partial sums, results
-waiting to be sent) lives in SRAM macros. No flip-flop buffers for bulk data.
+- **Macros placed:** **2 × `sky130_sram_1kbyte_1rw1r_32x256_8`** (`256 × 32` bits = 1 KB each).
+- **Total SRAM capacity:** **2 KB** (25% of the 8 KB limit; macro area `381,425 µm²` = `0.381 mm²`).
+- **Why 2 macros instead of 3:** Unifying kernel weights (`addr 0..63`) and partial sums / output ring buffer (`addr 64..255`) inside Bank 1 eliminates the third SRAM macro, saving `190,713 µm²` (`0.191 mm²`) of macro area and `~19.18 pJ/cycle` of idle OpenRAM clock power.
 
-**Source.** Project handout §6 "Memory hierarchy" and "In this project": "Registers hold only
-the working set... Bulk data is stored in SRAM macros... Total SRAM limited to 8 KB... A buffer
-built from flip-flops, in any form, is not accepted." The general principle (fast/small
-registers next to arithmetic; large/cheap SRAM for bulk) matches S2 TPU's 28 MiB on-chip storage
-and every processor (handout §6 "In the real world"). **Handout-fixed**, not paper-derived.
+| Macro Instance | Capacity | Address Map | Port 0 (RW) | Port 1 (R) |
+|---|---|---|---|---|
+| `u_sram_subsystem.u_img_bank0` | 1 KB (`256×32`) | `0..255`: 16-row circular Image buffer (`{row[3:0], wcol[3:0]}`) | `img_wr` (`input_aligner`) / `img_rd0` (odd stream `s=1`) | `img_rd1` (even stream `s=0`) |
+| `u_sram_subsystem.u_img_bank1` | 1 KB (`256×32`) | `0..63`: Row-aligned Kernel (`{kr[3:0], kc[3:2]}`); `64..255`: Partial sums / split-mode output ring | `ker_wr` (`ST_KER`) / `psum_wr` (compute) | `ker_rd` (weight load) / `psum_rd` (compute) |
 
-**Quantitative basis (handout §6):** 1 KB in registers = 0.50 mm², 35 mW, 33 min flow; 1 KB in
-SRAM macro = 0.19 mm², 1.6 mW, 4 min flow → registers cost 2.6× area, 22× power, 8× flow time.
+### 3.2 Elastic Read Pipeline & SRAM Clock Gating
 
-### 3.2 Macro choice — 3× sky130_sram_1kbyte_1rw1r_32x256_8 (1 KB each, 3 KB base)
+- **Posedge capture + 1-cycle elastic skid:** OpenRAM updates `dout` on `negedge clk`. Dedicated fanout-1 posedge capture registers + 1-cycle skid registers make `global_stall` (`en = 0`) 100% lossless with exact 2-cycle read latency.
+- **Port-0 SRAM ICGs (`u_icg_b0_clk0`, `u_icg_b1_clk0`):** OpenRAM `.lib` charges `9.589 pJ/edge` (`19.18 pJ/cycle`) on `clk0`/`clk1` even when `csb = 1`. Gating `clk0` per bank with `sky130_fd_sc_hd__dlclkp_4` eliminates idle Port-0 clock power. Port-1 `clk1` runs ungated (`VERILOG_DEFINES: ["NO_SRAM_CLK1_ICG"]`) after A/B sweeps proved it removes the `T/2` cross-macro ICG timing bottleneck and improves both `T_eff` and Energy.
+- **Yosys automatic ICG (`SYNTH_CLOCKGATE_MIN_WIDTH: 24`):** Inserts 95 `sky130_fd_sc_hd__dlclkp_4` cells (97 total including the 2 SRAM Port-0 ICGs), gating idle sequential banks during stall/load phases.
 
-**Decision.** Three 256×32 (1 KB) 1rw1r sky130 SRAM macros: 2× image banks (bank-interleaved by
-`col[3]`) + 1× kernel SRAM. Total base SRAM = 3 KB (≈0.51 mm²), under the 8 KB cap. Chosen over
-`sram_1rw1r_32_256_8_sky130` because: half the .lib internal-clock power (9.59 vs 19.03 pJ/edge),
-faster access/setup (0.339 vs 0.449 ns), native vccd1/vssd1 pins, clean .lib (no phantom wmask1),
-safe T_HOLD=1 ns in the Verilog model (avoids zero-delay `dout1 = 32'bx` race in GLS).
+### 3.3 Mandatory `.lib` Fix & Extrapolated-Slew Side Effect
 
-**Source.** Handout §6 SRAM macros table lists the PDK macros and areas; the selection rationale
-is this team's engineering choice documented in `rtl/sram_subsystem.v:8-13`. Macro integration
-per S11 LibreLane "Using Macros".
-
-### 3.3 Bank interleaving & circular 32-row buffer
-
-**Decision.** Image columns interleaved into Bank 0 / Bank 1 by `col[3]` so adjacent PE rows
-(8 cols apart) hit opposite banks → zero read conflicts. Circular 32-row buffer with guard
-`rows_written − row0 < 31`; address `addr0 = {row[4:0], col[5:4], col[2]}`.
-
-**Source.** Tiling/halo sharing (handout §4 Figure 13; S1) motivates keeping reused input rows
-on-chip in a circular buffer — this team's mapping. Bank interleaving to avoid read conflicts is
-a standard SRAM multi-port technique (this team's choice).
-
-### 3.4 Port-1 posedge capture + 2-slot elastic skid (opt8 timing fix)
-
-**Decision.** OpenRAM updates `dout1` on `negedge clk1` and emits `32'bx` on `posedge clk1`.
-A dedicated fanout-1 posedge capture register (`cap_*`) sits directly on `raw_dout1_*` (zero muxes
-on the half-cycle wire), plus a 1-entry full-cycle skid register (`skid_*`) for 2-cycle-latency
-elastic back-pressure. +101 FFs (204 vs 103), cuts SRAM half-cycle overhead from T/2+3.44 ns to
-T/2+1.21 ns (−2.23 ns).
-
-**Source.** OpenRAM behaviour (S9/S10); skid-register elastic buffering is a standard
-back-pressure technique (this team's implementation; handout §3 "Back Pressure"). Timing fix
-documented in docs/opt6_vs_opt8_walkthrough.md §3.1.
-
-### 3.5 The .lib max_transition fix (mandatory, handout §6 "Known issue")
-
-**Decision.** A fixed copy of each `.lib` used is kept in `config/lib/` with
-`max_transition` on `addr0`, `addr1`, `wmask0` set from 0.04 → 0.5 ns (library default), and
-`config/config.json` points to the copy. Side effect: timing tables stop at 0.04 ns, so slower
-edges are extrapolated — this is stated in the design document (this paragraph) per the
-handout's requirement.
-
-**Source.** Handout §6 "Known issue in the .lib files" and §6 References S9/S10
-(VLSIDA/OpenRAM PR #306, sky130_sram_macros issue #4). **Handout-mandated fix.**
-
-**Implementation:** `config/config.json:72-75` lib path → `dir::lib/..._TT_1p8V_25C.lib`;
-`config/lib/sky130_sram_1kbyte_1rw1r_32x256_8_TT_1p8V_25C.lib` (fixed copy).
+- **Fix applied:** A patched copy of `sky130_sram_1kbyte_1rw1r_32x256_8_TT_1p8V_25C.lib` is stored in `config/lib/` with `max_transition` on `addr0`, `addr1`, and `wmask0` raised from `0.04 ns` to the library default `0.5 ns` (per S9 OpenRAM PR #306 and S10 issue #4, preventing `RSZ-0090`). `config/config.json` points to it via relative `dir::lib/...`.
+- **Side effect (stated per handout §6 & §13):** The `.lib` timing lookup tables stop at `0.04 ns` input transition, so any slower input slew on `addr0`/`addr1`/`wmask0` is linearly extrapolated by OpenSTA during static timing analysis.
 
 ---
 
-## 4. Output stage — rescaling & packing
+## 4. Output Stage & Interface (`rtl/output_rescaler.v`, `rtl/output_packer.v`, `rtl/input_aligner.v`)
 
-### 4.1 Rescaling — `out = min(round(acc·M/2ˢ), 255)`, round-half-up
-
-**Decision.** The 24-bit accumulator is multiplied by `M = cfg_scale` (1–255) and right-shifted
-by `s = cfg_shift` (0–31), rounded to nearest (exact half rounds up), saturated to 255. Dual
-2-stage 33-bit rescalers produce 2 pixels/cycle; `s == 0` bypasses the shift.
-
-**Source.** S4 Jacob 2018 integer-only inference: accumulator rescaled with an integer
-multiplier and a power-of-two (shift) — "Multiply by an integer M, then divide by 2ˢ... One
-multiplier, no divider, and fine steps" (handout §5 "Why M/2s", citing S4). Round-half-up and
-saturation are handout §5 "The Rule"/"Examples", computed exactly by `gold.py:58-68` using
-`Fraction`. **Output rule is handout-fixed**; the M/2ˢ integer implementation follows S4.
-
-**Opt8 pipeline.** Stage 1 splits the 24×8 multiply into two 12×8 partial products
-(`prod_lo`, `prod_hi`); Stage 2 combines, shifts first, round-half-up + sat to 255
-(`rtl/output_rescaler.v`). Registering the drain pair before the rescaler (opt8 §3.6) broke
-the 10.34 ns drain→rescaler path to 7.73 ns.
-
-**Implementation:** `rtl/output_rescaler.v`; `rtl/conv_accel.v:249-317` drain pipeline + dual
-rescaler instantiation; `gold.py:66-68` reference.
-
-### 4.2 Output packing — LSB-first, 4 px/word, zero-pad ONLY final word, done @ last+1
-
-**Decision.** Keeps in-bounds pixels (OOB columns dropped), packs them LSB-first 4 per word
-continuously across rows, zero-pads only the final word of a job, runs the valid/ready output
-handshake, and pulses `done` for exactly one cycle at (last word transferred)+1. Generates
-registered `global_stall` to freeze upstream on output back-pressure. 1-beat input skid
-buffer captures a live beat on the first `out_valid && !out_ready` cycle.
-
-**Source.** Handout §3 "Pixels in Words" / "Output" (packing, pixel p in word ⌊p/4⌋,
-LSB-first, unused bytes 0); §3 "done: one cycle, after the last output word"; §3
-"Back Pressure". valid/ready handshake from S7 AXI4-Stream. **Handout-fixed behaviour.**
-
-**Implementation:** `rtl/output_packer.v`; `rtl/conv_accel.v:322-337`.
+- **Dual 3-Stage Output Rescalers (`u_rescaler_a`, `u_rescaler_b`):** Implement `out = min(round(acc · M / 2ˢ), 255)` with round-half-up (S4, handout §5):
+  - Stage 1: Split `24×8` unsigned multiply into two parallel `12×8` partial products (`prod_lo_q`, `prod_hi_q`).
+  - Stage 2: 20-bit combine → `prod_full_q[31:0]`.
+  - Stage 3: Shift-first 8-bit round-half-up + saturation to `255` (`s == 0` bypass).
+- **Output Packer (`rtl/output_packer.v`):** Drops out-of-bounds columns, packs in-bounds pixels LSB-first 4 per 32-bit word continuously across rows, zero-pads only the final word of a job, enforces `out_valid`/`out_ready` (S7) with registered `global_stall` and a 1-beat skid buffer, and pulses `done` for exactly 1 cycle after the last output word transfers.
+- **Input Aligner (`rtl/input_aligner.v`):** Unified 3-byte residual aligner unpacks `⌈K²/4⌉` kernel words into Bank 1 (`ST_KER`), discards trailing unused kernel bytes so the image starts on a fresh word, then unpacks `⌈N²/4⌉` image words into Bank 0 (`ST_IMG`) with back-pressure (`in_ready`) when Bank 0 Port 0 is busy or the 16-row circular buffer is full.
+- **Job Control (`rtl/ctrl_top.v`):** Base-design `start`/`ready`/`done` protocol (S8): `ready = 1` only when idle, configuration (`N, K, M, s`) latched on `start && ready`, back-to-back jobs supported without reset.
 
 ---
 
-## 5. Interface — fixed ports & protocols
+## 5. Flip-Flop Audit (From Synthesis Report, Zero Bulk Storage in FFs)
 
-### 5.1 Ports (handout-fixed, exact)
+Total sequential flip-flops from Yosys synthesis (`06-yosys-synthesis/reports/stat.json`: **6,594 DFFs**, **97 `dlclkp_4` ICGs**; exact match to `final/metrics.json` `design__instance__count__class:sequential_cell = 6594`), broken down by hierarchical block:
 
-`clk`, `rst_n` (async active-low); `cfg_image_size[6:0]` (N 16–64), `cfg_kernel_size[4:0]`
-(K 2–16), `cfg_scale[7:0]` (M 1–255), `cfg_shift[4:0]` (s 0–31); `start`/`ready`/`done`;
-`in_data[31:0]`/`in_valid`/`in_ready`; `out_data[31:0]`/`out_valid`/`out_ready`.
-
-**Source.** Project handout §Specification (ports table) — **fixed, governs over all else**
-(handout §Specification: "If any wording elsewhere in this handout differs, this page
-governs").
-
-### 5.2 valid/ready stream handshake (S7 AXI4-Stream)
-
-**Decision.** Sender drives data+valid, receiver drives ready; word transfers on an edge with
-valid=ready=1; valid not withdrawn and data unchanged before transfer; receiver may raise/lower
-ready at any time; back pressure travels opposite the data.
-
-**Source.** S7 Arm AXI4-Stream IHI 0051 §2 handshake process (handout §3 References). Implemented
-on both streams and in `rtl/output_packer.v` (`global_stall`, skid) and `rtl/input_aligner.v`
-(`in_ready`).
-
-### 5.3 Job control — start/ready/done (S8 Vitis HLS)
-
-**Decision.** `ready`=1 when idle; job accepted on edge `start=ready=1`, configuration sampled
-then; input words only after acceptance; `done` one cycle after last output word; jobs back to
-back without reset; nothing from one job changes the next. Base design: `ready`=1 only while
-idle.
-
-**Source.** S8 AMD Vitis HLS UG1399 Block-Level Control Protocols (handout §3 References);
-handout §3 "Jobs: start, ready, done" and §Specification. **Handout-fixed behaviour; base
-vs overlapped is a design choice** (§8 "Beyond the Base Design" — overlapped = +3 bonus).
-
-**Implementation:** `rtl/ctrl_top.v` Job Manager FSM (`ST_RESET`/`ST_IDLE`/`ST_RUN`,
-`ready = (state==ST_IDLE)`, `job_start`, `job_clear`), `rtl/conv_accel.v:111-142`.
-
-### 5.4 Two layers of control (Job phases FSM + per-stage valid bits)
-
-**Decision.** Job phases (accept → kernel in → image in → compute → results out → done) run as a
-small FSM; data movement uses 1-bit valid tokens travelling with data through pipelines and the
-array (1 bit per stage), so a 5-stage pipeline's 2^25 state combinations collapse to a few FSM
-states + valid bits.
-
-**Source.** Handout §7 "Two Layers of Control" — **handout-described mechanism**, this team's
-organization (4 decoupled FSMs + 1-bit tokens) is a design choice. Bonus adds a 2-entry Config
-Queue (handout §1.2 "Control & +3 Bonus").
-
-**Implementation:** `rtl/ctrl_top.v` (Job Manager + Compute/Skew Sequencer + Row-0 Drain
-Sequencer + Output control); `rtl/pe.v` valid/last_mac tokens; `rtl/systolic_array.v` skew
-chain valid/last_mac tokens.
+| Block | Synthesis FFs | Share | What It Stores (Spec-Legal Working Set) |
+|---|---:|---:|---|
+| `u_systolic_array` (64 × `pe`) | **4,113** | 62.4% | Per-PE `w_reg` (8b), `w_shadow` (8b), `px_out` (8b), `prod_q` (16b), `psum_out` (24b), `valid_out`/`swap_out` (2b) + array boundary pipeline |
+| `u_pixel_serializer` | **1,282** | 19.4% | 8-row contra-flow working-set shift/hold registers, per-row wave-pipelined pass descriptors (`row0`, `has_row1`, `rb`, `cb`, `active`, `wcnt`), shadow-weight loader state |
+| `u_ctrl_top` | **444** | 6.7% | Latched `cfg_*`, 3-mode pass/tile FSMs, Bank-1 ring pointers, stall/handshake counters |
+| `conv_accel` (top glue) | **258** | 3.9% | Pipeline boundary registers between array, Bank-1 ring, and dual rescalers |
+| `u_sram_subsystem` | **202** | 3.1% | Port-0/Port-1 posedge capture (`cap_*`) + 1-cycle elastic skid (`skid_*`) registers + read-valid control |
+| `u_rescaler_a` | **88** | 1.3% | 3-stage rescaler pipeline (`prod_lo_q`, `prod_hi_q`, `prod_full_q`, `s_s1/s2`, `px_out`) |
+| `u_rescaler_b` | **84** | 1.3% | 3-stage rescaler pipeline (second channel for `split_mode` 2 px/cycle) |
+| `u_input_aligner` | **75** | 1.1% | 3-byte residual unpacker (24b) + row/col/word counters & FSM |
+| `u_output_packer` | **48** | 0.7% | 3-byte residual packer (24b) + 1-beat skid/output handshake & `done` pulse |
+| **Total sequential FFs** | **6,594** | **100.0%** | **100% working set / pipeline / control** |
+| **Bulk image / kernel / psum storage** | **0** | **0.0%** | **100% in 2 × 1 KB Sky130 PDK SRAM macros (2 KB total)** |
 
 ---
 
-## 6. Build order & verification
+## 6. Flow Configuration, Checks & Waivers
 
-Per handout §9 "Build Order": PE → systolic array → output stage → input/output sides → memory →
-controller & full system → RTL-to-GDS → bonus. Verification per §10: gate-level simulation of
-the submitted `final/` netlist with the provided testbench + PDK macro models, public + hidden
-tests. Hidden tests cover the full legal range of N, K, M, s, stalls on both streams, and jobs
-back to back.
-
-**Implementation:** `rtl/files.f` (compile order), `tb/` (per-module + top testbenches),
-`model/gold.py` (gold model + test writer), `tests/public/p1..p6`, `scripts/check.py`.
-
----
-
-## 7. Flip-flop audit (zero bulk storage in FFs)
-
-Per handout §6 and implementation plan §3.3:
-
-| Block | Approx. FFs | What it stores (spec-legal category) |
-|-------|-------------|--------------------------------------|
-| systolic_array (64 PEs + 14-stage W) | ~4,364 | 24b acc, 24b drain_reg, 8b operand hops, valid/last_mac, 14×8b W skew |
-| pixel_serializer | ~448 | 32B working-set serializer (8×4B shift + 6×4B hold), built-in 1-cyc row skew |
-| sram_subsystem (3× dout1 skid) | ~204 | 3× cap (96) + 3× skid (96) + 12 control |
-| input_aligner | ~58 | 24 residual data + 34 FSM/counter/config |
-| output_rescaler (×2) + output_packer | ~242 | prod_q/hi/lo, 3B residual, out_data/valid/done |
-| ctrl_top (FSMs & counters) | ~58 | latched cfg_*, states, row0, i, t_krow, drain_busy |
-| Bulk image/kernel storage | **0 FFs** | 100% in PDK SRAM macros (3 KB base / 4 KB bonus) |
-
-**Implementation:** `rtl/sram_subsystem.v:26` (FF count comment), `rtl/pe.v:8` (66 FFs/PE),
-`rtl/output_packer.v:32-33`, implementation plan §3.3.
+- **Config (`config/config.json`):** `CLOCK_PERIOD = 13.5 ns`, `SYNTH_STRATEGY = "AREA 2"`, `SYNTH_CLOCKGATE_MIN_WIDTH = 24`, `DIE_AREA = [0, 0, 1450, 1250]`, `PL_TARGET_DENSITY_PCT = 50`, `GPL/DPL_CELL_PADDING = 1`, `PL/GRT_RESIZER_SETUP_SLACK_MARGIN = 6.5`, `PL_RESIZER_HOLD_SLACK_MARGIN = 0.18`, `GRT_RESIZER_HOLD_SLACK_MARGIN = 0.27`, `RSZ_CORNERS` = `tt` + `ff` corners (grading corner is `nom_tt_025C_1v80`; STA signoff runs all 9 corners), macros at `[80, 780]` and `[890, 780]` (`orientation: "S"`). Every path uses relative `dir::` or `pdk_dir::`.
+- **Waived flow checks:** **None.** Every check runs cleanly with **0 errors**:
+  - Detailed route DRC: **0** (`route__drc_errors = 0`)
+  - Magic DRC: **0** (`magic__drc_error__count = 0`)
+  - KLayout DRC: **0** (`klayout__drc_error__count = 0`)
+  - LVS: **0** (`design__lvs_error__count = 0`)
+  - Antenna: **0** (`antenna__violating__nets = 0`, `antenna__violating__pins = 0`)
+  - Magic illegal overlap: **0** (`magic__illegal_overlap__count = 0`)
+  - KLayout/Magic XOR: **0** (`design__xor_difference__count = 0`)
+  - Hold violations (all 9 corners): **0** (`timing__hold__wns = 0`)
 
 ---
 
-## 8. Waived flow checks & .lib side effect
+## 7. PPA Numbers (Submitted Run `finalllllll_13p5_sm6p5_dly5_hm27`, `final/metrics.json`)
 
-- `.lib` max_transition fix applied (mandatory, §3.5 above); side effect = extrapolated slews
-  beyond 0.04 ns, stated here per handout requirement.
-- Every other flow check (DRC Magic/KLayout, LVS, antenna, XOR) runs clean on the locked run
-  (0 errors); any waiver requires a written reason with evidence in this document — none are
-  waived on the locked run.
+| Metric | Value | Calculation / Source |
+|---|---:|---|
+| `CLOCK_PERIOD` | `13.5 ns` | `config/config.json` |
+| Setup WS (`nom_tt_025C_1v80`) | **`+4.7088 ns`** | `timing__setup__ws__corner:nom_tt_025C_1v80` (`TNS = 0`) |
+| Effective clock period (`T_eff`) | **`8.7912 ns`** | `13.5 − 4.7088 ns` |
+| Reference workload cycles (`p6`) | **`16,015 cycles`** | 2 jobs: `N=64, K=3` + `N=64, K=16` |
+| **Time** | **`0.1408 ms`** | `16,015 × 8.7912 ns = 140,791 ns` |
+| Stdcell area | `631,338 µm²` | `design__instance__area__stdcell` (`88,655` cells) |
+| Macro area (2 × 1 KB SRAM) | `381,425 µm²` | `design__instance__area__macros` (`2` macros) |
+| **Area** (stdcell + macros) | **`1.0128 mm²`** | `631,338 + 381,425 µm²` (die `1.8125 mm²`, util `57.4%`) |
+| **Power** (`power__total`) | **`31.709 mW`** | Internal `22.828 mW` + Switching `8.860 mW` + Leakage `0.020 mW` |
+| **Energy** (`power × time`) | **`4.464 µJ`** | `31.709 mW × 0.14079 ms` |
+| Hold / Setup repair buffers | `158` / `77` | `design__instance__count__hold/setup_buffer` |
+| Hold WS (`nom_tt_025C_1v80`) | `+0.3897 ns` | `0` hold violations across all 9 corners |
+| Routed wirelength | `1,730,451 µm` | `route__wirelength` |
+| Signoff & GLS | **Clean** | `0/0/0` DRC, `0` LVS/Antenna/Overlap/XOR |
 
-**Source.** Handout §11 "From RTL to GDS" ("A check that is waived needs a written reason... in
-the design document"), §6 "Known issue in the .lib files".
-
----
-
-## 9. PPA numbers (locked run `opt8_14.5ns`, from `final/metrics.json`)
-
-| Metric | Value | Reference point |
-|--------|-------|-----------------|
-| CLOCK_PERIOD | 14.5 ns | tuned knee (walkthrough §1) |
-| t_eff (nom_tt) | 8.684 ns | CLOCK_PERIOD − setup_ws (14.5 − 5.8159) |
-| p6 cycles (2 jobs) | 22,185 | K=3 + K=16 reference workload |
-| Time | 0.1927 ms | cycles × t_eff |
-| Area (stdcell + macros) | 1.139 mm² | 566,827 + 572,138 µm² |
-| Power (max_ff) | 53.505 mW | power__total |
-| Energy | 10.308 µJ | power × time |
-| GLS | 6/6 pass, clean flow | 0 DRC/LVS/antenna/XOR/GLS errors |
-
-**PPA vs project.pdf worked example (best fully correct: time 0.80 ms, area 0.95 mm²,
-energy 12.0 µJ):** time 1.14×, area 1.20×, energy 0.86× — all within 2× → 0.75 per axis
-→ PPA ≈ 1 + 0.75×3 = **3.25 / 4** (handout §12 PPA rubric).
-
-**Source.** Handout §12 PPA; `final/metrics.json`; `docs/ppa_metrics.csv`; docs/opt6_vs_opt8_walkthrough.md §1.
+**Comparison vs handout §12 worked example** (best fully correct reference: `0.80 ms`, `0.95 mm²`, `12.0 µJ`):
+- Time: `0.1408 / 0.80 = 0.18×` (**5.7× faster**)
+- Area: `1.0128 / 0.95 = 1.07×` (within `1.25×`)
+- Energy: `4.464 / 12.0 = 0.37×` (**2.7× lower**)
 
 ---
 
-## 10. Repository layout (per handout §13 Table 2)
+## 8. Layout Views (`docs/render/`)
 
-```
-rtl/          pe.v, systolic_array.v, sram_subsystem.v, input_aligner.v,
-              pixel_serializer.v, output_rescaler.v, output_packer.v,
-              ctrl_top.v, conv_accel.v, files.f
-tb/           per-module + top testbenches
-config/config.json   (relative dir:: / pdk_dir:: paths only)
-config/lib/          fixed SRAM .lib copy
-final/               submitted run's runs/<tag>/final/
-docs/design.md       this document
-bonus/               overlapped-jobs version (+3)
+- `docs/render/01_layout_full.png` — Full `1450 × 1250 µm` routed layout with 2 SRAM macros (`bank0` `[80,780]`, `bank1` `[890,780]`, orientation `S`).
+- `docs/render/02_placement_only.png` — Standard-cell placement and macro floorplan (`57.4%` utilization).
+- `docs/render/03_zoom_sram_gap.png` — Zoomed view of the `330 µm` center routing channel between the two SRAM macros.
+
+---
+
+## 9. Repository Layout (Handout §13 Table 2 + FAQ Rules)
+
+```text
+rtl/                 pe.v, systolic_array.v, sram_subsystem.v, input_aligner.v,
+                     pixel_serializer.v, output_rescaler.v, output_packer.v,
+                     ctrl_top.v, conv_accel.v, files.f
+tb/                  tb_conv_accel.v + per-module unit testbenches
+config/config.json   LibreLane 3.0.14 config (relative dir:: / pdk_dir:: paths only)
+config/pin_order.cfg IO pin placement config (referenced via dir::pin_order.cfg)
+config/lib/          Fixed sky130_sram_1kbyte_1rw1r_32x256_8_TT_1p8V_25C.lib + .vh
+final/               Submitted run's final/ (FAQ-compliant: no odb/mag/mag_gds/klayout_gds;
+                     gds/conv_accel.gds.gz gzipped; nl/conv_accel.nl.v & metrics.json intact)
+docs/design.md       This design document
 ```
 
-All paths relative (no `/home/...` absolute paths). Verilog-2005 throughout.
-
 ---
 
-## 11. Team contributions (per implementation plan §4)
+## 10. Team Contributions
 
-- Member A (Compute Core): `pe.v`, `systolic_array.v`, unit TBs (K=3, 16), bonus overlap stress tests
-- Member B (Memory & Input): Day-1 PDK macro check + .lib patch, `sram_subsystem.v`, `input_aligner.v`,
-  `pixel_serializer.v`, bonus 2 KB kernel ping-pong
-- Member C (Output & Control): `output_rescaler.v`, `output_packer.v`, `ctrl_top.v`, `conv_accel.v`,
-  full integration, bonus config queue
-- Member D (PD, PPA & Verif.): hidden-stress suite (gold.py), RTL/GLS/PPA scripts, `config/config.json`,
-  floorplan & CLOCK_PERIOD sweeps, DRC/LVS/antenna/XOR closure, base & bonus GLS sign-off, this document
-
----
-
-**Decision provenance summary.** Fixed-by-spec: ports, protocols, 8×8 array, SRAM-only bulk ≤8KB,
-Verilog-2005, output rule, .lib fix, base ready-while-idle. Paper-derived (S1–S5): systolic
-array/one-hop/data reuse (S5/S3), output-stationary dataflow (S3), TPU 256×256 anchor scaled to 8×8
-(S2), convolution arithmetic & tiling/halo (S1), integer M/2ˢ rescaling (S4), valid/ready handshake
-(S7), start/ready/done job control (S8). Team engineering (timing/area/PPA): 24-bit acc, `t=j+2c+r`,
-14-stage skew, shift-up drain, 3×1KB macros + bank interleaving, posedge capture + skid, 2-stage PE
-MAC, 33-bit rescaler, global_stall packer, CLOCK_PERIOD 14.5 ns.
+- **Member A (Compute Core):** `pe.v`, `systolic_array.v`, unit TBs (`K=3, 16`), snaked WS verification.
+- **Member B (Memory & Input):** Day-1 PDK macro check + `.lib` patch, `sram_subsystem.v` (2-SRAM unified bank + Port-0 ICGs + elastic skid), `input_aligner.v`, `pixel_serializer.v` (wave-pipelined serializer + shadow-weight loader).
+- **Member C (Output & Control):** `output_rescaler.v` (3-stage pipelined rescaler), `output_packer.v`, `ctrl_top.v` (3-mode sequencer), `conv_accel.v`, full integration.
+- **Member D (PD, PPA & Verification):** Hidden-stress suite (`gold.py`), RTL/GLS/PPA scripts, `config/config.json`, floorplan & timing/margin sweeps, DRC/LVS/antenna/XOR closure, GLS sign-off, and design documentation.
