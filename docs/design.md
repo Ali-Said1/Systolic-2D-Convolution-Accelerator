@@ -229,7 +229,7 @@ To maximize **both throughput (cycles + `T_eff`) and energy efficiency** on the 
 
 - **RTL compile (`/usr/bin/iverilog -g2005 -Wall -f rtl/files_overlapped.f`):** `0` RTL warnings.
 - **RTL simulation (`-g2005 -DFUNCTIONAL`):** **`38/38` suites PASS, `0` interface errors** (`6/6` public + `20/20` hidden + `12/12` extra including `e1`–`e3`, `r01`–`r02` all-255 `K=16` → all-zero residue, and `t01`–`t07`).
-- **Official `-DUNIT_DELAY=#1` raw-PDK GLS (`final_overlapped/nl/conv_accel.nl.v`):** `28/36` suites already completed with **0 interface errors** (including `p1`–`p5` [`p4 = 2,002`], `e1 = 17,840`, `e3 = 32,740`, `h01`–`h09`, `h11`–`h17`, `h19`–`h20`, `t01`–`t03`); final 8 longest suites (`p6`, `h10`, `h18`, `e2`, `r01`, `r02`, `t04`, `t06`) are currently finishing.
+- **Official `-DUNIT_DELAY=#1` raw-PDK GLS (`final_overlapped/nl/conv_accel.nl.v`):** **`36/36` suites PASS, `0` interface errors** — `6/6` public (`p4 = 2,002` [2 ovl], `p6 = 13,732` [1 ovl]) + `20/20` hidden (`h01`–`h20`) + `10/10` extra (`e1 = 17,840` [7 ovl], `e2 = 49,666` [2 ovl], `e3 = 32,740` [15 ovl], `r01`/`r02` all-255 `K=16` → all-zero residue [9 ovl each], `t01`–`t04` [`t04 = 71,116`], `t06 = 80,154` [19 ovl]).
 
 ---
 
