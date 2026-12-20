@@ -140,7 +140,6 @@ module pixel_serializer (
   // --------------------------------------------------------------------------
   reg [2:0]  g_ph;
   reg        g_running;
-  reg        g_drain_tail;
   (* keep = "true" *) reg [2:0] b_ph_lo_q;   // Pre-registered (g_ph + 3'd6) for rows 0..3
   (* keep = "true" *) reg [2:0] b_ph_hi_q;   // Pre-registered (g_ph + 3'd6) for rows 4..7
   (* keep = "true" *) reg       latch_win_q; // Pre-registered (g_running && (g_ph == 3'd1))
@@ -222,8 +221,7 @@ module pixel_serializer (
 
   // Fast img_p0_busy: Bank 0 Port 0 is only ever read at r_req=0 (or r_req=4 in split_mode).
   // Assert 1 cycle ahead when en=1; hold img_rd0_en when stalled (en=0).
-  wire p0_nxt_r0 = pass_start ? cmd_has_row1
-                   : (g_running && (g_ph == 3'd7) && l_act && (l_cyc != l_last_cyc) && r_has1[0]);
+  wire p0_nxt_r0 = g_running ? (g_ph == 3'd7) : (pass_start && cmd_has_row1);
   wire p0_nxt_r4 = split_mode && g_running && (g_ph == 3'd3) && r_act[4];
   assign row_wait_stall = 1'b0;
   assign img_p0_busy    = en ? (p0_nxt_r0 || p0_nxt_r4) : img_rd0_en;
@@ -276,7 +274,7 @@ module pixel_serializer (
       wl_active   <= 1'b0; wl_cyc <= 5'd0; wl_rb <= 1'b0; wl_cb <= 1'b0;
       wl_lo_word  <= 32'd0;
       w_shift_en  <= 1'b0; w_load_bus <= 64'd0;
-      g_ph        <= 3'd0; g_running <= 1'b0; g_drain_tail <= 1'b0;
+      g_ph        <= 3'd0; g_running <= 1'b0;
       b_ph_lo_q         <= 3'd6; b_ph_hi_q <= 3'd6;
       latch_win_q       <= 1'b0;
       ps_split_q        <= 1'b1;
@@ -312,7 +310,7 @@ module pixel_serializer (
     end else if (job_clear) begin
       wl_active   <= 1'b0; wl_cyc <= 5'd0;
       w_shift_en  <= 1'b0;
-      g_ph        <= 3'd0; g_running <= 1'b0; g_drain_tail <= 1'b0;
+      g_ph        <= 3'd0; g_running <= 1'b0;
       b_ph_lo_q         <= 3'd6; b_ph_hi_q <= 3'd6;
       latch_win_q       <= 1'b0;
       ps_split_q        <= (cfg_k <= 5'd4);
@@ -401,7 +399,6 @@ module pixel_serializer (
 
       // 3. Global phase & per-row descriptor shift at g_ph == 7
       if (pass_start) begin
-        g_drain_tail <= 1'b1;
         if (!g_running) begin
           g_running   <= 1'b1;
           g_ph        <= 3'd0;
@@ -474,12 +471,7 @@ module pixel_serializer (
           else                     l_cyc <= l_cyc + 9'd1;
         end
 
-        if (any_row_active) begin
-          g_drain_tail <= 1'b1;
-        end else if (g_ph == 3'd1) begin
-          if (g_drain_tail) g_drain_tail <= 1'b0;
-          else              g_running    <= 1'b0;
-        end
+        // Sticky g_running until job_clear so g_ph/b_ph never drop final window bytes
       end
 
       // 4. PE(0,0) psum/valid/swap launch (with 1-entry pl_pend overlap)
