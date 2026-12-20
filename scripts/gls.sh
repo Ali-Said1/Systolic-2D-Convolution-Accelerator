@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Auto-detects the latest completed LibreLane run (or uses $1 as run tag/netlist path)
-# and runs #0 Gate-Level Simulation across all tests/public/p*.exp.
+# and runs #1 (matching README.md) Gate-Level Simulation across all tests/public/p*.exp.
 
 set -euo pipefail
 
@@ -88,7 +88,7 @@ PYSRAM
 
 # 4. Compile
 echo "[GLS] Compiling with iverilog..."
-iverilog -g2012 -DFUNCTIONAL -DUNIT_DELAY="#0" \
+/usr/bin/iverilog -g2012 -DFUNCTIONAL -DUNIT_DELAY="#1" \
   -o "$TMP_DIR/gls.vvp" \
   "$PRIM" "$CELLS" "$TMP_DIR/sram_fixed.v" "$NL" tb/tb_conv_accel.v
 

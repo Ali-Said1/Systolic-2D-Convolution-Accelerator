@@ -5,10 +5,10 @@
 `timescale 1ns/1ps
 
 `ifdef SYNTHESIS
-  `define INPUT_HOLD_DLY
+  `define INPUT_HOLD_DLY1
 `endif
 `ifdef __librelane__
-  `define INPUT_HOLD_DLY
+  `define INPUT_HOLD_DLY1
 `endif
 
 module conv_accel (
@@ -33,30 +33,19 @@ module conv_accel (
   input         out_ready
 );
 
-  // Input-port hold-margin buffers (synthesis only; transparent in sim)
+  // 1x dlygate4sd3_1 on 60 non-reset input ports (synthesis only) to close nom_tt IO hold cleanly.
   wire [60:0] in_raw = {
     rst_n, cfg_image_size, cfg_kernel_size, cfg_scale, cfg_shift,
     start, in_data, in_valid, out_ready
   };
   wire [60:0] in_dly;
 
-`ifdef INPUT_HOLD_DLY
+`ifdef INPUT_HOLD_DLY1
+  assign in_dly[60] = in_raw[60]; // rst_n direct (+0.41 ns removal, +9.98 ns recovery)
   genvar gi;
   generate
-    for (gi = 0; gi < 61; gi = gi + 1) begin : gen_in_dly
-      if (gi >= 2 && gi <= 33) begin : g_dly5
-        wire d1, d2, d3, d4;
-        (* keep = "true" *) sky130_fd_sc_hd__dlygate4sd3_1 u_d1 (.A (in_raw[gi]), .X (d1));
-        (* keep = "true" *) sky130_fd_sc_hd__dlygate4sd3_1 u_d2 (.A (d1),         .X (d2));
-        (* keep = "true" *) sky130_fd_sc_hd__dlygate4sd3_1 u_d3 (.A (d2),         .X (d3));
-        (* keep = "true" *) sky130_fd_sc_hd__dlygate4sd3_1 u_d4 (.A (d3),         .X (d4));
-        (* keep = "true" *) sky130_fd_sc_hd__dlygate4sd3_1 u_d5 (.A (d4),         .X (in_dly[gi]));
-      end else begin : g_dly3
-        wire d1, d2;
-        (* keep = "true" *) sky130_fd_sc_hd__dlygate4sd3_1 u_d1 (.A (in_raw[gi]), .X (d1));
-        (* keep = "true" *) sky130_fd_sc_hd__dlygate4sd3_1 u_d2 (.A (d1),         .X (d2));
-        (* keep = "true" *) sky130_fd_sc_hd__dlygate4sd3_1 u_d3 (.A (d2),         .X (in_dly[gi]));
-      end
+    for (gi = 0; gi < 60; gi = gi + 1) begin : gen_in_dly1
+      (* keep = "true" *) sky130_fd_sc_hd__dlygate4sd3_1 u_d1 (.A (in_raw[gi]), .X (in_dly[gi]));
     end
   endgenerate
 `else
@@ -91,6 +80,9 @@ module conv_accel (
   wire        input_done;
   wire [6:0]  oldest_row_needed;
   wire        img_p0_busy;
+  wire [5:0]  r0_row0_bus;
+  wire [4:0]  r0_cb1_safe_wcol;
+  wire [4:0]  r0_safe_wcol;
 
   wire        ker_wr_en;
   wire [5:0]  ker_wr_addr;
@@ -133,6 +125,12 @@ module conv_accel (
   wire        sa_valid_in, sa_swap_in;
   wire [23:0] sa_psum_in;
   wire        split_mode;
+  // Duplicated local split_mode register to break cross-module fanout from u_ctrl_top
+  (* keep = "true" *) reg split_mode_out_q;
+  always @(posedge clk or negedge rst_n_d) begin
+    if (!rst_n_d)       split_mode_out_q <= 1'b1;
+    else if (job_start) split_mode_out_q <= (cfg_kernel_size_d <= 5'd4);
+  end
   wire        sa_valid_out_top;
   wire [23:0] sa_psum_out_top;
   wire        sa_valid_out;
@@ -177,6 +175,9 @@ module conv_accel (
     .ker_done          (ker_done),
     .rows_written      (rows_written),
     .oldest_row_needed (oldest_row_needed),
+    .r0_row0_in        (r0_row0_bus),
+    .r0_cb1_safe_wcol  (r0_cb1_safe_wcol),
+    .r0_safe_wcol      (r0_safe_wcol),
     .wload_done        (wload_done),
     .wload_busy        (wload_busy),
     .wload_early_ok    (wload_early_ok),
@@ -226,6 +227,7 @@ module conv_accel (
     .in_valid          (in_valid_d),
     .in_ready          (in_ready),
     .oldest_row_needed (oldest_row_needed),
+    .r0_safe_wcol      (r0_safe_wcol),
     .img_p0_busy       (img_p0_busy),
     .ker_wr_en         (ker_wr_en),
     .ker_wr_addr       (ker_wr_addr),
@@ -298,6 +300,8 @@ module conv_accel (
     .psum_rd_busy   (psum_rd_busy),
     .any_row_active (any_row_active),
     .img_p0_busy    (img_p0_busy),
+    .r0_row0_out    (r0_row0_bus),
+    .r0_cb1_safe_wcol (r0_cb1_safe_wcol),
     .img_rd0_en     (img_rd0_en),
     .img_rd0_addr   (img_rd0_addr),
     .img_dout0      (img_dout0),
@@ -325,7 +329,7 @@ module conv_accel (
     .w_shift_en  (w_shift_en),
     .w_load_bus  (w_load_bus),
     .px_edge_bus   (px_edge_bus),
-    .split_mode    (split_mode),
+    .split_mode    (split_mode_out_q),
     .valid_in      (sa_valid_in),
     .swap_in     (sa_swap_in),
     .psum_in     (sa_psum_in),
@@ -341,11 +345,11 @@ module conv_accel (
     .rst_n         (rst_n_d),
     .en            (en),
     .job_clear     (job_clear),
-    .valid_in      (split_mode ? sa_valid_out_top : res_valid_in),
-    .acc_in        (split_mode ? sa_psum_out_top  : res_acc_in),
+    .valid_in      (split_mode_out_q ? sa_valid_out_top : res_valid_in),
+    .acc_in        (split_mode_out_q ? sa_psum_out_top  : res_acc_in),
     .cfg_m         (cfg_m_r),
     .cfg_s         (cfg_s_r),
-    .last_in       (split_mode ? 1'b0             : res_last_in),
+    .last_in       (split_mode_out_q ? 1'b0             : res_last_in),
     .col_valid_in  (1'b1),
     .valid_out     (res_valid_out),
     .px_out        (res_px_out),
@@ -359,7 +363,7 @@ module conv_accel (
     .rst_n         (rst_n_d),
     .en            (en),
     .job_clear     (job_clear),
-    .valid_in      (split_mode ? sa_valid_out : 1'b0),
+    .valid_in      (split_mode_out_q ? sa_valid_out : 1'b0),
     .acc_in        (sa_psum_out),
     .cfg_m         (cfg_m_r),
     .cfg_s         (cfg_s_r),
@@ -374,13 +378,13 @@ module conv_accel (
   output_packer u_output_packer (
     .clk          (clk),
     .rst_n        (rst_n_d),
-    .px0_valid    (split_mode ? sp_px0_valid   : res_valid_out),
-    .px0_in       (split_mode ? sp_px0_data    : res_px_out),
-    .px0_oob_ok   (split_mode ? 1'b1           : res_oob_out),
-    .px1_valid    (split_mode ? sp_px1_valid   : 1'b0),
-    .px1_in       (split_mode ? sp_px1_data    : 8'd0),
-    .px1_oob_ok   (split_mode ? 1'b1           : 1'b0),
-    .px_last      (split_mode ? sp_px_last     : res_last_out),
+    .px0_valid    (split_mode_out_q ? sp_px0_valid   : res_valid_out),
+    .px0_in       (split_mode_out_q ? sp_px0_data    : res_px_out),
+    .px0_oob_ok   (split_mode_out_q ? 1'b1           : res_oob_out),
+    .px1_valid    (split_mode_out_q ? sp_px1_valid   : 1'b0),
+    .px1_in       (split_mode_out_q ? sp_px1_data    : 8'd0),
+    .px1_oob_ok   (split_mode_out_q ? 1'b1           : 1'b0),
+    .px_last      (split_mode_out_q ? sp_px_last     : res_last_out),
     .out_ready    (out_ready_d),
     .out_data     (out_data),
     .out_valid    (out_valid),
@@ -389,4 +393,4 @@ module conv_accel (
   );
 
 endmodule
-`undef INPUT_HOLD_DLY
+`undef INPUT_HOLD_DLY1

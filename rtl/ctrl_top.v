@@ -46,6 +46,9 @@ module ctrl_top (
   input  wire        ker_done,
   input  wire [6:0]  rows_written,
   output wire [6:0]  oldest_row_needed,
+  input  wire [5:0]  r0_row0_in,
+  input  wire [4:0]  r0_cb1_safe_wcol,
+  output wire [4:0]  r0_safe_wcol,
 
   // pixel_serializer interface
   input  wire        wload_done,
@@ -106,6 +109,7 @@ module ctrl_top (
   localparam [2:0] ST_WAIT_DONE = 3'd4;
 
   reg [2:0] state;
+  reg       done_seen;
 
   // Launch cursor: next pass to launch
   reg [5:0] row0;
@@ -226,6 +230,11 @@ module ctrl_top (
                              release_row0 ? ({1'b0, row0} + 7'd1) :
                              (q_cnt != 3'd0) ? q_head_oldest : cur_oldest;
 
+  wire allow_cb1_wrap = (state == ST_RUN) && multi_blk && rb && !cb
+                        && (q_cnt != 3'd0) && (q_row0[q_rd] == row0) && !q_rb[q_rd]
+                        && (r0_row0_in == row0);
+  assign r0_safe_wcol = allow_cb1_wrap ? r0_cb1_safe_wcol : 5'd0;
+
   assign ready     = (state == ST_IDLE);
   assign en        = ~global_stall;
   assign job_start = (state == ST_IDLE) && start;
@@ -257,10 +266,10 @@ module ctrl_top (
                                && (out_x == cfg_o_m1_q) && (!cur_has1 || out_s);
   wire       dr_will_start   = sa_pass_last_px && cur_last_p && (multi_blk ? cur_has1 : 1'b1);
 
-  wire       swap_safe   = (!launched_any) || (cyc_since_launch >= 9'd77);
+  wire       swap_safe   = (!launched_any) || (cyc_since_launch >= 9'd78);
   assign wload_start     = (state == ST_RUN) && !all_launched && !w_ready && !w_started
                            && !wload_busy && !psum_rd_busy && !dr_act && !dr_will_start
-                           && swap_safe;
+                           && (dr_rows_pend == 3'd0) && swap_safe;
   assign wload_rb        = rb;
   assign wload_cb        = cb;
 
@@ -385,6 +394,7 @@ module ctrl_top (
   always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       state            <= ST_RESET;
+      done_seen        <= 1'b0;
       job_clear        <= 1'b0;
       cfg_n_q          <= 7'd16;
       cfg_k_q          <= 5'd3;
@@ -461,6 +471,7 @@ module ctrl_top (
 
         ST_IDLE: begin
           if (start) begin
+            done_seen        <= 1'b0;
             cfg_n_q          <= cfg_image_size;
             cfg_k_q          <= cfg_kernel_size;
             cfg_m_q          <= cfg_scale;
@@ -525,6 +536,7 @@ module ctrl_top (
         end
 
         ST_RUN: begin
+          if (done_in) done_seen <= 1'b1;
           if (en) begin
             // 1. Track weight load progress
             if (wload_start) begin
@@ -727,7 +739,7 @@ module ctrl_top (
               if (dr_act) begin
                 if (dr_row_last_req) begin
                   dr_x <= 6'd0;
-                  if (dr_pend_next != 3'd0) begin
+                  if ((dr_pend_next != 3'd0) && !wload_busy) begin
                     dr_act  <= 1'b1;
                     dr_slot <= multi_blk ? 4'd1 : dr_slot_p1_3;
                   end else begin
@@ -737,17 +749,17 @@ module ctrl_top (
                 end else begin
                   dr_x <= dr_x + 6'd1;
                 end
-              end else if (dr_pend_next != 3'd0) begin
+              end else if ((dr_pend_next != 3'd0) && !wload_busy) begin
                 dr_act  <= 1'b1;
                 dr_x    <= 6'd0;
                 if (multi_blk) dr_slot <= 4'd1;
               end
             end
 
-            // 6. Transition to ST_WAIT_DONE
+            // 6. Transition to ST_WAIT_DONE (or directly ST_IDLE if done_in already fired)
             if (all_launched && (q_cnt == 3'd0) && !dr_act && !dr_v1 && !dr_v2 && !any_row_active
                 && (split_mode ? (sp_rows_done == cfg_o_q && !bp_v) : (dr_rows_pend == 3'd0))) begin
-              state <= ST_WAIT_DONE;
+              state <= (done_seen || done_in) ? ST_IDLE : ST_WAIT_DONE;
             end
           end
         end

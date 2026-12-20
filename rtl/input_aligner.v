@@ -27,6 +27,7 @@ module input_aligner (
 
   // Flow control from ctrl_top / pixel_serializer
   input  wire [6:0]  oldest_row_needed, // Oldest image row still needed by active pass
+  input  wire [4:0]  r0_safe_wcol,      // Word-level safe overwrite limit for oldest row during cb=1
   input  wire        img_p0_busy,       // Bank 0 Port 0 is being read by pixel_serializer
 
   // Kernel write port (Bank 1 Port 0, addr 0..63)
@@ -76,9 +77,10 @@ module input_aligner (
   // Can we form a complete output word from buffered bytes alone (flush cycle)?
   wire can_flush = ({1'b0, cnt} >= need_bytes);
 
-  // Circular 16-row guard for ST_IMG
+  // Circular 16-row guard for ST_IMG (with word-level row0 release during cb=1)
   wire [6:0] row_limit     = oldest_row_needed + 7'd16;
-  wire       can_write_img = (rows_written < row_limit) && !img_p0_busy;
+  wire       wrap_word_ok  = (rows_written == row_limit) && ({1'b0, cur_col[5:2]} < r0_safe_wcol);
+  wire       can_write_img = ((rows_written < row_limit) || wrap_word_ok) && !img_p0_busy;
   wire       can_emit      = is_ker ? 1'b1 : can_write_img;
 
   // Registered external in_ready: breaks combinational cfg/subtractor -> output port path
