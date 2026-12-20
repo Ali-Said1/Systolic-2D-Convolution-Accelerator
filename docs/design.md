@@ -135,8 +135,8 @@ No `ERROR_ON_*` flow checker is disabled or waived in either `config/config.json
 | Stdcell area | **591,756 µm²** (79,969 cells) | `design__instance__area__stdcell` |
 | Macro area (2 × 1 KB SRAM) | **381,425 µm²** | `design__instance__area__macros` |
 | **Total Area** (stdcell + macros) | **0.9732 mm²** | `591,756 + 381,425 µm²` (die 1.5660 mm², util 63.9%) |
-| **Power** (`power__total`, `max_ff`) | **12.395 mW** | Internal 8.421 + Switching 3.954 + Leakage 0.0201 mW |
-| **Energy** (`power * time`) | **1.610 µJ** | `12.395 mW * 0.129921 ms` |
+| **Power** (`power__total`, `max_ff` / `nom_tt`) | **12.395 mW** / **10.903 mW** | `max_ff`: Int 8.421 + Sw 3.954 + Lk 0.0201 mW; `nom_tt` Macro: 3.094 mW |
+| **Energy** (`power * time`) | **1.610 µJ** (`nom_tt`: 1.417 µJ) | `12.395 mW * 0.129921 ms` (`nom_tt`: `10.903 mW * 0.129921 ms`) |
 | Hold WS (`nom_tt_025C_1v80`) | **+0.3352 ns** | `0` hold & `0` setup violations across all 6 TT+FF corners |
 | Timing repair buffers | **21,266** | `design__instance__count__class:timing_repair_buffer` |
 | Clock buffers / inverters / ICGs | **1,185 / 370 / 51** | `clkbuf` / `clkinv` / `dlclkp_4` |
@@ -171,10 +171,10 @@ Built on the exact same `pe.v`, `systolic_array.v`, `input_aligner.v`, `output_r
 | Stdcell count / utilization | 79,969 / 63.9% | **93,378 / 55.7%** | — |
 | Sequential FFs / `dlclkp_4` ICGs | 6,623 / 51 | **6,783 / 60** | +160 FFs / +9 ICGs |
 | Routed wirelength | 1,564,926 µm | **1,894,912 µm** | +21.1% |
-| **Power** (`max_ff` / `nom_tt`) | **12.395 mW** / — | **10.699 mW / 9.039 mW** (Macro 0.247 mW) | -13.7% (`max_ff`) |
+| **Power** (`max_ff` / `nom_tt`) | **12.395 mW / 10.903 mW** (Macro 3.094 mW) | **10.699 mW / 9.039 mW** (Macro 0.247 mW) | -13.7% (`max_ff`) / -17.1% (`nom_tt`) |
 | **`p6` batch total cycles** | **14,338** | **13,732** (1 overlap) | **-606 cycles (-4.2%)** |
 | **`p6` Time** | **0.1299 ms** | **0.1155 ms** | **-11.1%** |
-| **`p6` Energy** (`max_ff`) | **1.610 µJ** | **1.236 µJ** (`nom_tt`: 1.044 µJ) | **-23.2%** |
+| **`p6` Energy** (`max_ff` / `nom_tt`) | **1.610 µJ / 1.417 µJ** | **1.236 µJ / 1.044 µJ** | **-23.2% / -26.3%** |
 | Signoff (`route/magic/KL/LVS/XOR/ant/ovl`) | 0/0/0/0/0/0/0 | **0/0/0/0/0/0/0** | Clean |
 
 ### 6.3 Batch Total Cycles Across Multi-Job Suites & Bonus Verification
