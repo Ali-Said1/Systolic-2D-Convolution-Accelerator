@@ -5,10 +5,10 @@
 `timescale 1ns/1ps
 
 `ifdef SYNTHESIS
-  `define INPUT_HOLD_DLY1
+  `define INPUT_HOLD_DLY
 `endif
 `ifdef __librelane__
-  `define INPUT_HOLD_DLY1
+  `define INPUT_HOLD_DLY
 `endif
 
 module conv_accel (
@@ -33,19 +33,28 @@ module conv_accel (
   input         out_ready
 );
 
-  // 1x dlygate4sd3_1 on 60 non-reset input ports (synthesis only) to close nom_tt IO hold cleanly.
+  // Input-port hold-margin buffers (synthesis only; 3x on in_data, 2x on ctrl -> 0 IO hold vios all 9 corners)
   wire [60:0] in_raw = {
     rst_n, cfg_image_size, cfg_kernel_size, cfg_scale, cfg_shift,
     start, in_data, in_valid, out_ready
   };
   wire [60:0] in_dly;
 
-`ifdef INPUT_HOLD_DLY1
+`ifdef INPUT_HOLD_DLY
   assign in_dly[60] = in_raw[60]; // rst_n direct (+0.41 ns removal, +9.98 ns recovery)
   genvar gi;
   generate
-    for (gi = 0; gi < 60; gi = gi + 1) begin : gen_in_dly1
-      (* keep = "true" *) sky130_fd_sc_hd__dlygate4sd3_1 u_d1 (.A (in_raw[gi]), .X (in_dly[gi]));
+    for (gi = 0; gi < 60; gi = gi + 1) begin : gen_in_dly
+      if (gi >= 2 && gi <= 33) begin : g_dly3
+        wire d1, d2;
+        (* keep = "true" *) sky130_fd_sc_hd__dlygate4sd3_1 u_d1 (.A (in_raw[gi]), .X (d1));
+        (* keep = "true" *) sky130_fd_sc_hd__dlygate4sd3_1 u_d2 (.A (d1),         .X (d2));
+        (* keep = "true" *) sky130_fd_sc_hd__dlygate4sd3_1 u_d3 (.A (d2),         .X (in_dly[gi]));
+      end else begin : g_dly2
+        wire d1;
+        (* keep = "true" *) sky130_fd_sc_hd__dlygate4sd3_1 u_d1 (.A (in_raw[gi]), .X (d1));
+        (* keep = "true" *) sky130_fd_sc_hd__dlygate4sd3_1 u_d2 (.A (d1),         .X (in_dly[gi]));
+      end
     end
   endgenerate
 `else
@@ -124,6 +133,7 @@ module conv_accel (
   wire [63:0] px_edge_bus;
   wire        sa_valid_in, sa_swap_in;
   wire [23:0] sa_psum_in;
+  wire [7:0]  sa_row_clk_en;
   wire        split_mode;
   // Duplicated local split_mode register to break cross-module fanout from u_ctrl_top
   (* keep = "true" *) reg split_mode_out_q;
@@ -318,21 +328,23 @@ module conv_accel (
     .px_edge_bus    (px_edge_bus),
     .sa_valid_in    (sa_valid_in),
     .sa_swap_in     (sa_swap_in),
-    .sa_psum_in     (sa_psum_in)
+    .sa_psum_in     (sa_psum_in),
+    .sa_row_clk_en  (sa_row_clk_en)
   );
 
   systolic_array u_systolic_array (
-    .clk         (clk),
-    .rst_n       (rst_n_d),
-    .en          (en),
-    .job_clear   (job_clear),
-    .w_shift_en  (w_shift_en),
-    .w_load_bus  (w_load_bus),
+    .clk           (clk),
+    .rst_n         (rst_n_d),
+    .en            (en),
+    .job_clear     (job_clear),
+    .row_clk_en    (sa_row_clk_en),
+    .w_shift_en    (w_shift_en),
+    .w_load_bus    (w_load_bus),
     .px_edge_bus   (px_edge_bus),
     .split_mode    (split_mode_out_q),
     .valid_in      (sa_valid_in),
-    .swap_in     (sa_swap_in),
-    .psum_in     (sa_psum_in),
+    .swap_in       (sa_swap_in),
+    .psum_in       (sa_psum_in),
     .valid_out_top (sa_valid_out_top),
     .psum_out_top  (sa_psum_out_top),
     .valid_out     (sa_valid_out),
@@ -357,14 +369,14 @@ module conv_accel (
     .col_valid_out (res_oob_out)
   );
 
-  // Secondary 3-stage rescaler (active only in split_mode for bottom half)
+  // Secondary 3-stage rescaler (active only in split_mode for bottom half; operand-isolated when idle)
   output_rescaler u_rescaler_b (
     .clk           (clk),
     .rst_n         (rst_n_d),
     .en            (en),
     .job_clear     (job_clear),
     .valid_in      (split_mode_out_q ? sa_valid_out : 1'b0),
-    .acc_in        (sa_psum_out),
+    .acc_in        (split_mode_out_q ? sa_psum_out  : 24'd0),
     .cfg_m         (cfg_m_r),
     .cfg_s         (cfg_s_r),
     .last_in       (1'b0),
@@ -393,4 +405,4 @@ module conv_accel (
   );
 
 endmodule
-`undef INPUT_HOLD_DLY1
+`undef INPUT_HOLD_DLY

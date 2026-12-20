@@ -15,7 +15,7 @@
     "NO_SRAM_CLK1_ICG"
   ],
   "CLOCK_PORT": "clk",
-  "CLOCK_PERIOD": 15.0,
+  "CLOCK_PERIOD": 13.5,
   "SYNTH_STRATEGY": "AREA 2",
   "SYNTH_CLOCKGATE_MIN_WIDTH": 24,
   "SYNTH_CLOCKGATE_POSEDGE_ICG": "sky130_fd_sc_hd__dlclkp_4/GATE/CLK/GCLK",
@@ -31,16 +31,15 @@
   ],
   "MAX_FANOUT_CONSTRAINT": 16,
   "RSZ_CORNERS": [
-    "nom_tt_025C_1v80"
+    "nom_tt_025C_1v80",
+    "min_ff_n40C_1v95",
+    "max_ff_n40C_1v95"
   ],
-  "CTS_CORNERS": [
-    "nom_tt_025C_1v80"
-  ],
-  "PL_RESIZER_SETUP_SLACK_MARGIN": 6.35,
-  "GRT_RESIZER_SETUP_SLACK_MARGIN": 6.35,
-  "PL_RESIZER_HOLD_SLACK_MARGIN": 0.18,
-  "GRT_RESIZER_HOLD_SLACK_MARGIN": 0.29,
-  "PL_RESIZER_ALLOW_SETUP_VIOS": true,
+  "PL_RESIZER_SETUP_SLACK_MARGIN": 5.55,
+  "GRT_RESIZER_SETUP_SLACK_MARGIN": 5.55,
+  "PL_RESIZER_HOLD_SLACK_MARGIN": 0.15,
+  "GRT_RESIZER_HOLD_SLACK_MARGIN": 0.24,
+  "PL_RESIZER_ALLOW_SETUP_VIOS": false,
   "GRT_RESIZER_ALLOW_SETUP_VIOS": true,
   "RUN_POST_GRT_DESIGN_REPAIR": true,
   "GRT_DESIGN_REPAIR_MAX_SLEW_PCT": 20,
@@ -51,10 +50,10 @@
   "DIE_AREA": [
     0,
     0,
-    1450,
-    1250
+    1350,
+    1160
   ],
-  "PL_TARGET_DENSITY_PCT": 50,
+  "PL_TARGET_DENSITY_PCT": 58,
   "GPL_CELL_PADDING": 1,
   "DPL_CELL_PADDING": 1,
   "FP_MACRO_HORIZONTAL_HALO": 15,
@@ -91,15 +90,15 @@
       "instances": {
         "u_sram_subsystem.u_img_bank0": {
           "location": [
-            80,
-            780
+            65,
+            700
           ],
           "orientation": "S"
         },
         "u_sram_subsystem.u_img_bank1": {
           "location": [
-            890,
-            780
+            805,
+            700
           ],
           "orientation": "S"
         }

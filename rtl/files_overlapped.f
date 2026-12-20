@@ -1,8 +1,8 @@
 rtl/pe.v
 rtl/systolic_array.v
-rtl/sram_subsystem.v
-rtl/input_aligner_overlapped.v
-rtl/pixel_serializer.v
+rtl/sram_subsystem_overlapped.v
+rtl/input_aligner.v
+rtl/pixel_serializer_overlapped.v
 rtl/output_rescaler.v
 rtl/output_packer.v
 rtl/ctrl_top_overlapped.v

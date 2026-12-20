@@ -3,19 +3,17 @@
   "VERILOG_FILES": [
     "dir::../rtl/pe.v",
     "dir::../rtl/systolic_array.v",
-    "dir::../rtl/sram_subsystem.v",
-    "dir::../rtl/input_aligner_overlapped.v",
-    "dir::../rtl/pixel_serializer.v",
+    "dir::../rtl/sram_subsystem_overlapped.v",
+    "dir::../rtl/input_aligner.v",
+    "dir::../rtl/pixel_serializer_overlapped.v",
     "dir::../rtl/output_rescaler.v",
     "dir::../rtl/output_packer.v",
     "dir::../rtl/ctrl_top_overlapped.v",
     "dir::../rtl/conv_accel_overlapped.v"
   ],
-  "VERILOG_DEFINES": [
-    "NO_SRAM_CLK1_ICG"
-  ],
+  "VERILOG_DEFINES": [],
   "CLOCK_PORT": "clk",
-  "CLOCK_PERIOD": 15.0,
+  "CLOCK_PERIOD": 12.5,
   "SYNTH_STRATEGY": "AREA 2",
   "SYNTH_CLOCKGATE_MIN_WIDTH": 24,
   "SYNTH_CLOCKGATE_POSEDGE_ICG": "sky130_fd_sc_hd__dlclkp_4/GATE/CLK/GCLK",
@@ -31,15 +29,14 @@
   ],
   "MAX_FANOUT_CONSTRAINT": 16,
   "RSZ_CORNERS": [
-    "nom_tt_025C_1v80"
+    "nom_tt_025C_1v80",
+    "min_ff_n40C_1v95",
+    "max_ff_n40C_1v95"
   ],
-  "CTS_CORNERS": [
-    "nom_tt_025C_1v80"
-  ],
-  "PL_RESIZER_SETUP_SLACK_MARGIN": 6.35,
-  "GRT_RESIZER_SETUP_SLACK_MARGIN": 6.35,
-  "PL_RESIZER_HOLD_SLACK_MARGIN": 0.18,
-  "GRT_RESIZER_HOLD_SLACK_MARGIN": 0.29,
+  "PL_RESIZER_SETUP_SLACK_MARGIN": 4.95,
+  "GRT_RESIZER_SETUP_SLACK_MARGIN": 4.95,
+  "PL_RESIZER_HOLD_SLACK_MARGIN": 0.15,
+  "GRT_RESIZER_HOLD_SLACK_MARGIN": 0.26,
   "PL_RESIZER_ALLOW_SETUP_VIOS": true,
   "GRT_RESIZER_ALLOW_SETUP_VIOS": true,
   "RUN_POST_GRT_DESIGN_REPAIR": true,
@@ -51,10 +48,10 @@
   "DIE_AREA": [
     0,
     0,
-    1450,
-    1250
+    1700,
+    1500
   ],
-  "PL_TARGET_DENSITY_PCT": 50,
+  "PL_TARGET_DENSITY_PCT": 48,
   "GPL_CELL_PADDING": 1,
   "DPL_CELL_PADDING": 1,
   "FP_MACRO_HORIZONTAL_HALO": 15,
@@ -67,7 +64,7 @@
   "DRT_ANTENNA_REPAIR_ITERS": 10,
   "DRT_ANTENNA_REPAIR_MARGIN": 20,
   "PDN_MACRO_CONNECTIONS": [
-    "u_sram_subsystem\\.u_(img_bank0|img_bank1)$ VPWR VGND vccd1 vssd1"
+    "u_sram_subsystem\\.u_(img_bank0_a|img_bank0_b|ker_bank|psum_bank)$ VPWR VGND vccd1 vssd1"
   ],
   "MACROS": {
     "sky130_sram_1kbyte_1rw1r_32x256_8": {
@@ -89,19 +86,33 @@
         ]
       },
       "instances": {
-        "u_sram_subsystem.u_img_bank0": {
+        "u_sram_subsystem.u_img_bank0_a": {
           "location": [
             80,
-            780
+            1020
           ],
           "orientation": "S"
         },
-        "u_sram_subsystem.u_img_bank1": {
+        "u_sram_subsystem.u_img_bank0_b": {
           "location": [
-            890,
-            780
+            1140,
+            1020
           ],
           "orientation": "S"
+        },
+        "u_sram_subsystem.u_ker_bank": {
+          "location": [
+            80,
+            80
+          ],
+          "orientation": "N"
+        },
+        "u_sram_subsystem.u_psum_bank": {
+          "location": [
+            1140,
+            80
+          ],
+          "orientation": "N"
         }
       }
     }

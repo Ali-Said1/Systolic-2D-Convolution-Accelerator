@@ -436,17 +436,12 @@ module ctrl_top (
       dr_h2            <= 1'b0;
       dr_l1            <= 1'b0;
       dr_l2            <= 1'b0;
-      dr_hi_hold       <= 16'd0;
       qt_rd            <= 2'd0;
       ta_s             <= 1'b0;
       ta_x             <= 6'd0;
-      ta_buf0          <= 24'd0;
-      ta_buf1          <= 24'd0;
       ta_slot0         <= 4'd0;
       tb_s             <= 1'b0;
       tb_x             <= 6'd0;
-      tb_buf0          <= 24'd0;
-      tb_buf1          <= 24'd0;
       tb_slot0         <= 4'd2;
       bp_cnt           <= 3'd0;
       bp_rd            <= 2'd0;
@@ -619,19 +614,9 @@ module ctrl_top (
               end
             end
 
-            // 4B. Split-mode (K <= 4) top & bottom rescaler 4-byte packing
+            // 4B. Split-mode (K <= 4) top & bottom rescaler 4-byte packing (control)
             if (split_mode) begin
               if (res_a_valid_out) begin
-                if (ta_x[1:0] == 2'd0) begin
-                  if (ta_s) ta_buf1[7:0]   <= res_a_px_out;
-                  else      ta_buf0[7:0]   <= res_a_px_out;
-                end else if (ta_x[1:0] == 2'd1) begin
-                  if (ta_s) ta_buf1[15:8]  <= res_a_px_out;
-                  else      ta_buf0[15:8]  <= res_a_px_out;
-                end else if (ta_x[1:0] == 2'd2) begin
-                  if (ta_s) ta_buf1[23:16] <= res_a_px_out;
-                  else      ta_buf0[23:16] <= res_a_px_out;
-                end
                 if (ta_pass_end) begin
                   ta_s     <= 1'b0;
                   ta_x     <= 6'd0;
@@ -650,16 +635,6 @@ module ctrl_top (
               end
 
               if (res_b_valid_out && (q_cnt != 3'd0)) begin
-                if (tb_x[1:0] == 2'd0) begin
-                  if (tb_s) tb_buf1[7:0]   <= res_b_px_out;
-                  else      tb_buf0[7:0]   <= res_b_px_out;
-                end else if (tb_x[1:0] == 2'd1) begin
-                  if (tb_s) tb_buf1[15:8]  <= res_b_px_out;
-                  else      tb_buf0[15:8]  <= res_b_px_out;
-                end else if (tb_x[1:0] == 2'd2) begin
-                  if (tb_s) tb_buf1[23:16] <= res_b_px_out;
-                  else      tb_buf0[23:16] <= res_b_px_out;
-                end
                 if (tb_pass_end) begin
                   tb_s     <= 1'b0;
                   tb_x     <= 6'd0;
@@ -716,9 +691,6 @@ module ctrl_top (
             dr_h2 <= dr_h1;
             dr_l1 <= dr_req_last;
             dr_l2 <= dr_l1;
-            if (split_mode && dr_v2 && !dr_h2) begin
-              dr_hi_hold <= b1_dout1[31:16];
-            end
 
             if (split_mode) begin
               if (dr_act) begin
@@ -772,6 +744,35 @@ module ctrl_top (
 
         default: state <= ST_IDLE;
       endcase
+    end
+  end
+
+  // Pure datapath split-mode byte packing & drain hold registers (no async reset; 2x48-FF ICGs)
+  always @(posedge clk) begin
+    if (en && (state == ST_RUN) && split_mode && res_a_valid_out) begin
+      if (!ta_s) begin
+        ta_buf0 <= (ta_x[1:0] == 2'd0) ? {ta_buf0[23:8], res_a_px_out} :
+                   (ta_x[1:0] == 2'd1) ? {ta_buf0[23:16], res_a_px_out, ta_buf0[7:0]} :
+                   (ta_x[1:0] == 2'd2) ? {res_a_px_out, ta_buf0[15:0]} : ta_buf0;
+      end else begin
+        ta_buf1 <= (ta_x[1:0] == 2'd0) ? {ta_buf1[23:8], res_a_px_out} :
+                   (ta_x[1:0] == 2'd1) ? {ta_buf1[23:16], res_a_px_out, ta_buf1[7:0]} :
+                   (ta_x[1:0] == 2'd2) ? {res_a_px_out, ta_buf1[15:0]} : ta_buf1;
+      end
+    end
+    if (en && (state == ST_RUN) && split_mode && res_b_valid_out && (q_cnt != 3'd0)) begin
+      if (!tb_s) begin
+        tb_buf0 <= (tb_x[1:0] == 2'd0) ? {tb_buf0[23:8], res_b_px_out} :
+                   (tb_x[1:0] == 2'd1) ? {tb_buf0[23:16], res_b_px_out, tb_buf0[7:0]} :
+                   (tb_x[1:0] == 2'd2) ? {res_b_px_out, tb_buf0[15:0]} : tb_buf0;
+      end else begin
+        tb_buf1 <= (tb_x[1:0] == 2'd0) ? {tb_buf1[23:8], res_b_px_out} :
+                   (tb_x[1:0] == 2'd1) ? {tb_buf1[23:16], res_b_px_out, tb_buf1[7:0]} :
+                   (tb_x[1:0] == 2'd2) ? {res_b_px_out, tb_buf1[15:0]} : tb_buf1;
+      end
+    end
+    if (en && (state == ST_RUN) && split_mode && dr_v2 && !dr_h2) begin
+      dr_hi_hold <= b1_dout1[31:16];
     end
   end
 

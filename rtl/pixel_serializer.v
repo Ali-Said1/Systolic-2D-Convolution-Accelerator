@@ -69,7 +69,8 @@ module pixel_serializer (
   output reg  [63:0] px_edge_bus,
   output reg         sa_valid_in,
   output reg         sa_swap_in,
-  output reg  [23:0] sa_psum_in
+  output reg  [23:0] sa_psum_in,
+  output wire [7:0]  sa_row_clk_en
 );
 
   // --------------------------------------------------------------------------
@@ -88,12 +89,15 @@ module pixel_serializer (
   reg [4:0]  ps_cfg_k_q;
   reg [5:0]  ps_cfg_o_q;
   reg [6:0]  ps_cfg_n_q;
+  reg [4:0]  ps_img_wcols_q;
   reg [4:0]  ps_win_need_q;
   reg [8:0]  ps_l_last_cyc_q;
   reg [8:0]  ps_pl_done_cyc_q;
   reg [8:0]  ps_psum_end_cyc_q;
 
   wire [3:0] k_eff_init      = (cfg_k > 5'd8) ? 4'd8 : cfg_k[3:0];
+  wire [6:0] img_wcols_sum   = cfg_n + 7'd3;
+  wire [4:0] img_wcols_init  = img_wcols_sum[6:2];
   wire [6:0] win_sum_init    = {1'b0, cfg_o} + {3'b000, k_eff_init} + 7'd2;
   wire [4:0] win_need_init   = win_sum_init[6:2];
   wire [8:0] two_o_init      = {2'b00, cfg_o, 1'b0};
@@ -140,6 +144,7 @@ module pixel_serializer (
   // --------------------------------------------------------------------------
   reg [2:0]  g_ph;
   reg        g_running;
+  reg        g_drain_tail;
   (* keep = "true" *) reg [2:0] b_ph_lo_q;   // Pre-registered (g_ph + 3'd6) for rows 0..3
   (* keep = "true" *) reg [2:0] b_ph_hi_q;   // Pre-registered (g_ph + 3'd6) for rows 4..7
   (* keep = "true" *) reg       latch_win_q; // Pre-registered (g_running && (g_ph == 3'd1))
@@ -187,16 +192,16 @@ module pixel_serializer (
                           || r_act[0] || r_act[1] || r_act[2] || r_act[3]
                           || r_act[4] || r_act[5] || r_act[6] || r_act[7];
 
-  // Word-level row0 release during multi_blk rb=0, cb=1
+  // Word-level row0 release during multi_blk rb=0, cb=1 (r_act implies g_running)
   assign r0_row0_out          = r_row0[0];
-  wire   r0_in_cb1            = g_running && r_act[0] && !r_rb[0] && r_cb[0];
+  wire   r0_in_cb1            = r_act[0] && !r_rb[0] && r_cb[0];
   wire   r0_cb1_done_last     = r0_in_cb1 && ((r_wcnt[0] + 5'd1) >= win_need) && (g_ph >= 3'd1);
   assign r0_cb1_safe_wcol     = r0_cb1_done_last ? 5'd16
                                 : (r0_in_cb1 ? (({1'b0, r_wcnt[0][3:0]} + 5'd2) + {4'd0, (g_ph >= 3'd1)}) : 5'd0);
 
-  // Prefetch request at g_ph = 0..7 for row r_req = g_ph
+  // Prefetch request at g_ph = 0..7 for row r_req = g_ph (r_act implies g_running)
   wire [2:0] r_req    = g_ph;
-  wire       req_act  = g_running && r_act[r_req] && (r_wcnt[r_req] < win_need);
+  wire       req_act  = r_act[r_req] && (r_wcnt[r_req] < win_need);
   wire [5:0] wcol_req = {4'b0000, r_cb[r_req], 1'b0} + {1'b0, r_wcnt[r_req]};
   wire [6:0] img_r_e  = split_mode
                         ? ({1'b0, r_row0[r_req]} + (r_req[2] ? 7'd2 : 7'd0) + {5'd0, r_req[1:0]})
@@ -206,8 +211,8 @@ module pixel_serializer (
   wire       kr_req_ok = split_mode ? ({3'b000, r_req[1:0]} < ps_cfg_k_q) : ({1'b0, r_rb[r_req], r_req} < ps_cfg_k_q);
   wire       e_in_o    = (!split_mode || !r_req[2]) ? 1'b1          : ({1'b0, r_row0[r_req]} + 7'd2 < {1'b0, ps_cfg_o_q});
   wire       o_in_o    = (!split_mode || !r_req[2]) ? r_has1[r_req] : ({1'b0, r_row0[r_req]} + 7'd3 < {1'b0, ps_cfg_o_q});
-  wire req_e_ok = req_act && kr_req_ok && e_in_o && (wcol_req < 6'd16) && (img_r_e < ps_cfg_n_q);
-  wire req_o_ok = req_act && kr_req_ok && o_in_o && (wcol_req < 6'd16) && (img_r_o < ps_cfg_n_q);
+  wire req_e_ok = req_act && kr_req_ok && e_in_o && (wcol_req < {1'b0, ps_img_wcols_q}) && (img_r_e < ps_cfg_n_q);
+  wire req_o_ok = req_act && kr_req_ok && o_in_o && (wcol_req < {1'b0, ps_img_wcols_q}) && (img_r_o < ps_cfg_n_q);
 
   // Row-reuse forwarding: for r != 0 (and r != 4 in split_mode), reuse px_cur_o[r-1] as e[r]
   // and read only o[r] (or e[r] when !req_o_ok) on Port 1, freeing Bank 0 Port 0.
@@ -221,8 +226,10 @@ module pixel_serializer (
 
   // Fast img_p0_busy: Bank 0 Port 0 is only ever read at r_req=0 (or r_req=4 in split_mode).
   // Assert 1 cycle ahead when en=1; hold img_rd0_en when stalled (en=0).
-  wire p0_nxt_r0 = g_running ? (g_ph == 3'd7) : (pass_start && cmd_has_row1);
-  wire p0_nxt_r4 = split_mode && g_running && (g_ph == 3'd3) && r_act[4];
+  // l_act and r_act[4] imply g_running==1 (decouples g_drain_tail from Bank 0).
+  wire p0_nxt_r0 = pass_start ? cmd_has_row1
+                   : ((g_ph == 3'd7) && l_act && (l_cyc != l_last_cyc) && r_has1[0]);
+  wire p0_nxt_r4 = split_mode && (g_ph == 3'd3) && r_act[4];
   assign row_wait_stall = 1'b0;
   assign img_p0_busy    = en ? (p0_nxt_r0 || p0_nxt_r4) : img_rd0_en;
 
@@ -268,19 +275,30 @@ module pixel_serializer (
   wire       sa_v_next   = sa_in_range && ((sa_t[0] == 1'b0) || pl_has1);
   wire       sa_sw_next  = pl_act && (pl_cyc == 9'd17) && pl_swap;
 
+  // Balanced 8-row PE clock-gate shift chain (exact 8*r offset, low OpenSTA BDD duty)
+  reg        row0_en_q;
+  reg [3:0]  row0_tail;
+  reg [55:0] row_en_sr;
+  wire       r0_start = (pl_act && !pl_done_now && (pl_cyc == 9'd9))
+                        || (pl_pend && (pl_pend_cyc == 9'd9));
+  assign sa_row_clk_en = {
+    row_en_sr[55], row_en_sr[47], row_en_sr[39], row_en_sr[31],
+    row_en_sr[23], row_en_sr[15], row_en_sr[7],  row0_en_q
+  };
+
   integer i;
   always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       wl_active   <= 1'b0; wl_cyc <= 5'd0; wl_rb <= 1'b0; wl_cb <= 1'b0;
-      wl_lo_word  <= 32'd0;
-      w_shift_en  <= 1'b0; w_load_bus <= 64'd0;
-      g_ph        <= 3'd0; g_running <= 1'b0;
+      w_shift_en  <= 1'b0;
+      g_ph        <= 3'd0; g_running <= 1'b0; g_drain_tail <= 1'b0;
       b_ph_lo_q         <= 3'd6; b_ph_hi_q <= 3'd6;
       latch_win_q       <= 1'b0;
       ps_split_q        <= 1'b1;
       ps_cfg_k_q        <= 5'd3;
       ps_cfg_o_q        <= 6'd14;
       ps_cfg_n_q        <= 7'd16;
+      ps_img_wcols_q    <= 5'd4;
       ps_win_need_q     <= 5'd4;
       ps_l_last_cyc_q   <= 9'd31;
       ps_pl_done_cyc_q  <= 9'd46;
@@ -295,28 +313,23 @@ module pixel_serializer (
       ret1_reuse  <= 1'b0; ret2_reuse <= 1'b0;
       ret1_r      <= 3'd0; ret2_r   <= 3'd0;
       r_use_reuse <= 7'd0; r_p1_e   <= 7'd0;
-      px_edge_bus <= 64'd0;
-      sa_valid_in <= 1'b0; sa_swap_in <= 1'b0; sa_psum_in <= 24'd0;
-      px_nxt_e0   <= 32'd0; px_nxt_e4 <= 32'd0;
+      sa_valid_in <= 1'b0; sa_swap_in <= 1'b0;
+      row0_en_q   <= 1'b0; row0_tail <= 4'd0; row_en_sr <= 56'd0;
       for (i = 0; i < 8; i = i + 1) begin
         r_act[i] <= 1'b0; r_row0[i] <= 6'd0; r_has1[i] <= 1'b0;
         r_rb[i]  <= 1'b0; r_cb[i]   <= 1'b0; r_wcnt[i] <= 5'd0;
-        px_cur_e[i] <= 32'd0;
-        px_cur_o[i] <= 32'd0;
-      end
-      for (i = 0; i < 7; i = i + 1) begin
-        px_nxt_o[i] <= 32'd0;
       end
     end else if (job_clear) begin
       wl_active   <= 1'b0; wl_cyc <= 5'd0;
       w_shift_en  <= 1'b0;
-      g_ph        <= 3'd0; g_running <= 1'b0;
+      g_ph        <= 3'd0; g_running <= 1'b0; g_drain_tail <= 1'b0;
       b_ph_lo_q         <= 3'd6; b_ph_hi_q <= 3'd6;
       latch_win_q       <= 1'b0;
       ps_split_q        <= (cfg_k <= 5'd4);
       ps_cfg_k_q        <= cfg_k;
       ps_cfg_o_q        <= cfg_o;
       ps_cfg_n_q        <= cfg_n;
+      ps_img_wcols_q    <= img_wcols_init;
       ps_win_need_q     <= win_need_init;
       ps_l_last_cyc_q   <= {win_need_init, 3'b000} - 9'd1;
       ps_pl_done_cyc_q  <= 9'd18 + two_o_init;
@@ -329,14 +342,27 @@ module pixel_serializer (
       ret1_o_v    <= 1'b0; ret2_o_v <= 1'b0;
       ret1_reuse  <= 1'b0; ret2_reuse <= 1'b0;
       r_use_reuse <= 7'd0; r_p1_e   <= 7'd0;
-      px_edge_bus <= 64'd0;
-      sa_valid_in <= 1'b0; sa_swap_in <= 1'b0; sa_psum_in <= 24'd0;
+      sa_valid_in <= 1'b0; sa_swap_in <= 1'b0;
+      row0_en_q   <= 1'b0; row0_tail <= 4'd0; row_en_sr <= 56'd0;
       for (i = 0; i < 8; i = i + 1) begin
         r_act[i] <= 1'b0; r_wcnt[i] <= 5'd0;
       end
     end else if (en) begin
-      px_edge_bus <= px_edge_comb;
-      // 1. Independent Weight Shadow Loader
+      // 0. Per-row PE clock-gate shift chain
+      row_en_sr <= {row_en_sr[54:0], row0_en_q};
+      if (r0_start) begin
+        row0_en_q <= 1'b1;
+        row0_tail <= 4'd11;
+      end else if (sa_valid_in) begin
+        row0_tail <= 4'd9;
+      end else if (row0_tail == 4'd1) begin
+        row0_en_q <= 1'b0;
+        row0_tail <= 4'd0;
+      end else if (row0_tail != 4'd0) begin
+        row0_tail <= row0_tail - 4'd1;
+      end
+
+      // 1. Independent Weight Shadow Loader (control)
       w_shift_en <= 1'b0;
       if (wload_start) begin
         wl_active <= 1'b1;
@@ -344,19 +370,14 @@ module pixel_serializer (
         wl_rb     <= wload_rb;
         wl_cb     <= wload_cb;
       end else if (wl_active) begin
-        if (wl_ret_vld) begin
-          if (!wl_ret_hi) begin
-            wl_lo_word <= wl_word_masked;
-          end else begin
-            w_load_bus <= wl_r_ret[0] ? wl_row_odd : wl_row_even;
-            w_shift_en <= 1'b1;
-          end
+        if (wl_ret_vld && wl_ret_hi) begin
+          w_shift_en <= 1'b1;
         end
         if (wl_cyc == 5'd18) wl_active <= 1'b0;
         else                 wl_cyc    <= wl_cyc + 5'd1;
       end
 
-      // 2. Pixel Prefetch Return Pipeline (with row-reuse forwarding)
+      // 2. Pixel Prefetch Return Pipeline (control flags)
       ret1_e_v   <= (!use_reuse) && img_rd1_en;
       ret1_o_v   <= use_reuse ? 1'b1 : img_rd0_en;
       ret1_reuse <= use_reuse;
@@ -367,38 +388,17 @@ module pixel_serializer (
       ret2_r     <= ret1_r;
 
       if (g_running) begin
-        if (ret2_r == 3'd0) begin
-          px_nxt_e0   <= ret2_e_v ? img_dout1 : 32'd0;
-          px_nxt_o[0] <= ret2_o_v ? img_dout0 : 32'd0;
-        end else if (ret2_r == 3'd4) begin
+        if (ret2_r == 3'd4) begin
           r_use_reuse[4] <= ret2_reuse;
-          px_nxt_e4      <= ret2_e_v ? img_dout1 : 32'd0;
-          px_nxt_o[4]    <= ret2_o_v ? (ret2_reuse ? img_dout1 : img_dout0) : 32'd0;
-        end else if (ret2_r != 3'd7) begin
+        end else if ((ret2_r != 3'd0) && (ret2_r != 3'd7)) begin
           r_use_reuse[ret2_r] <= ret2_reuse;
           r_p1_e[ret2_r]      <= ret2_e_v;
-          px_nxt_o[ret2_r]    <= (ret2_e_v || ret2_o_v) ? img_dout1 : 32'd0;
         end
-      end
-
-      // Latch full 8-row window at g_ph == 1 (with row 7 direct bypass)
-      if (latch_win_q) begin
-        px_cur_e[0] <= px_nxt_e0;
-        px_cur_o[0] <= px_nxt_o[0];
-        px_cur_e[4] <= r_use_reuse[4] ? px_cur_o[3] : px_nxt_e4;
-        px_cur_o[4] <= px_nxt_o[4];
-        for (i = 1; i < 7; i = i + 1) begin
-          if (i != 4) begin
-            px_cur_e[i] <= r_use_reuse[i] ? px_cur_o[i-1] : (r_p1_e[i] ? px_nxt_o[i] : 32'd0);
-            px_cur_o[i] <= r_use_reuse[i] ? px_nxt_o[i] : 32'd0;
-          end
-        end
-        px_cur_e[7] <= ret2_reuse ? px_cur_o[6] : (ret2_e_v ? img_dout1 : 32'd0);
-        px_cur_o[7] <= ret2_reuse ? img_dout1 : 32'd0;
       end
 
       // 3. Global phase & per-row descriptor shift at g_ph == 7
       if (pass_start) begin
+        g_drain_tail <= 1'b1;
         if (!g_running) begin
           g_running   <= 1'b1;
           g_ph        <= 3'd0;
@@ -407,15 +407,6 @@ module pixel_serializer (
           latch_win_q <= 1'b0;
           r_use_reuse <= 7'd0;
           r_p1_e      <= 7'd0;
-          px_nxt_e0   <= 32'd0;
-          px_nxt_e4   <= 32'd0;
-          for (i = 0; i < 8; i = i + 1) begin
-            px_cur_e[i] <= 32'd0;
-            px_cur_o[i] <= 32'd0;
-          end
-          for (i = 0; i < 7; i = i + 1) begin
-            px_nxt_o[i] <= 32'd0;
-          end
         end else begin
           g_ph        <= g_ph + 3'd1;
           b_ph_lo_q   <= b_ph_lo_q + 3'd1;
@@ -471,14 +462,18 @@ module pixel_serializer (
           else                     l_cyc <= l_cyc + 9'd1;
         end
 
-        // Sticky g_running until job_clear so g_ph/b_ph never drop final window bytes
+        if (any_row_active) begin
+          g_drain_tail <= 1'b1;
+        end else if (g_ph == 3'd1) begin
+          if (g_drain_tail) g_drain_tail <= 1'b0;
+          else              g_running    <= 1'b0;
+        end
       end
 
       // 4. PE(0,0) psum/valid/swap launch (with 1-entry pl_pend overlap)
       if (pl_act && !pl_done_now) begin
         sa_valid_in <= sa_v_next;
         sa_swap_in  <= sa_sw_next;
-        sa_psum_in  <= pl_first ? 24'd0 : b1_dout1[23:0];
         pl_cyc      <= pl_cyc + 9'd1;
         if (pass_start) begin
           pl_pend       <= 1'b1;
@@ -509,6 +504,57 @@ module pixel_serializer (
           pl_act <= 1'b0;
         end
       end
+    end
+  end
+
+  // Pure datapath registers (no async reset; enables produce clean low-duty ICGs)
+  integer di;
+  always @(posedge clk) begin
+    // 512-FF px_cur window bank: 12.5% duty-cycle ICG (en & latch_win_q)
+    if (en && latch_win_q) begin
+      px_cur_e[0] <= px_nxt_e0;
+      px_cur_o[0] <= px_nxt_o[0];
+      px_cur_e[4] <= r_use_reuse[4] ? px_cur_o[3] : px_nxt_e4;
+      px_cur_o[4] <= px_nxt_o[4];
+      for (di = 1; di < 7; di = di + 1) begin
+        if (di != 4) begin
+          px_cur_e[di] <= r_use_reuse[di] ? px_cur_o[di-1] : (r_p1_e[di] ? px_nxt_o[di] : 32'd0);
+          px_cur_o[di] <= r_use_reuse[di] ? px_nxt_o[di] : 32'd0;
+        end
+      end
+      px_cur_e[7] <= ret2_reuse ? px_cur_o[6] : (ret2_e_v ? img_dout1 : 32'd0);
+      px_cur_o[7] <= ret2_reuse ? img_dout1 : 32'd0;
+    end
+
+    // 288-FF px_nxt prefetch registers (1/8 duty per slot)
+    if (en && g_running) begin
+      if (ret2_r == 3'd0) begin
+        px_nxt_e0   <= ret2_e_v ? img_dout1 : 32'd0;
+        px_nxt_o[0] <= ret2_o_v ? img_dout0 : 32'd0;
+      end else if (ret2_r == 3'd4) begin
+        px_nxt_e4   <= ret2_e_v ? img_dout1 : 32'd0;
+        px_nxt_o[4] <= ret2_o_v ? (ret2_reuse ? img_dout1 : img_dout0) : 32'd0;
+      end else if (ret2_r != 3'd7) begin
+        px_nxt_o[ret2_r] <= (ret2_e_v || ret2_o_v) ? img_dout1 : 32'd0;
+      end
+    end
+
+    // 64-FF registered pixel edge bus (gated by en & g_running)
+    if (en && g_running) begin
+      px_edge_bus <= px_edge_comb;
+    end
+
+    // 32-FF wl_lo_word + 64-FF w_load_bus (active only during weight load)
+    if (en && !wload_start && wl_active && wl_ret_vld && !wl_ret_hi) begin
+      wl_lo_word <= wl_word_masked;
+    end
+    if (en && !wload_start && wl_active && wl_ret_vld && wl_ret_hi) begin
+      w_load_bus <= wl_r_ret[0] ? wl_row_odd : wl_row_even;
+    end
+
+    // 24-FF sa_psum_in (active only during PE(0,0) launch)
+    if (en && pl_act && !pl_done_now) begin
+      sa_psum_in <= pl_first ? 24'd0 : b1_dout1[23:0];
     end
   end
 
