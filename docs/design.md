@@ -4,7 +4,7 @@
 **Team repo:** `Systolic-2D-Convolution-Accelerator`  
 **Top module:** `conv_accel` (Verilog-2005), `rtl/conv_accel.v`  
 **Process / flow:** sky130A PDK, LibreLane 3.0.14, typical corner (`nom_tt_025C_1v80`)  
-**Submitted run:** `finalllllll_13p5_sm6p5_dly5_hm27` (`final/metrics.json`)  
+**Submitted run:** `best_base_1shot` (`final/metrics.json`)  
 **Required per:** project handout §13 Table 2 (`docs/design.md`) and §5/§6/§7/§8
 
 ---
@@ -39,9 +39,9 @@
 - **Pixels contra-flow** along each row (enter East on even rows → flow West; enter West on odd rows → flow East) so each pixel meets its stationary weight at the exact partial-sum cycle.
 
 **Why WS over OS (with numbers).** Compared to our earlier Output-Stationary (OS) 3-SRAM baseline (`opt8_14.5ns`: `22,185` cycles on `p6`, `53.505 mW`, `10.308 µJ`), the wave-pipelined snaked WS array:
-- Cuts `p6` (`N=64, K=3` + `N=64, K=16`) cycles from `22,185` → **`16,015` cycles (-27.8%)** with 0-flush pass handoffs and dual-chain `split_mode` for `K ≤ 4`.
-- Eliminates PE accumulator drain muxes (`66 FFs/PE` vs `84 FFs/PE` in pipelined OS → `4,113` total array FFs).
-- Drops total power from `53.505 mW` → **`31.709 mW` (-40.7%)** and Energy from `10.308 µJ` → **`4.464 µJ` (-56.7%)**.
+- Cuts `p6` (`N=64, K=3` + `N=64, K=16`) cycles from `22,185` → **`14,337` cycles (-35.4%)** (`job0: 2,263`, `job1: 12,074`) with 0-flush pass handoffs and dual-chain `split_mode` for `K ≤ 4`.
+- Eliminates PE accumulator drain muxes (`66 FFs/PE` vs `84 FFs/PE` in pipelined OS → `4,113` total array FFs) and groups PE datapath registers under 8 balanced row-level clock enables (`row_en`, 448 FFs/row).
+- Drops worst-corner total power from `53.505 mW` → **`12.395 mW` (-76.8%)** and Energy from `10.308 µJ` → **`1.610 µJ` (-84.4%)**.
 
 **Source.** S2 (TPU weight-stationary 8-bit MAC array), S3 (Gemmini WS/OS dataflows), S5 (Kung nearest-neighbour one-hop/cycle discipline). Fixed by handout §4/§Specification: exactly 8×8 identical PEs, neighbour-only, one hop/cycle, every convolution MAC inside the array.
 
@@ -94,7 +94,7 @@
 
 - **Posedge capture + 1-cycle elastic skid:** OpenRAM updates `dout` on `negedge clk`. Dedicated fanout-1 posedge capture registers + 1-cycle skid registers make `global_stall` (`en = 0`) 100% lossless with exact 2-cycle read latency.
 - **Port-0 SRAM ICGs (`u_icg_b0_clk0`, `u_icg_b1_clk0`):** OpenRAM `.lib` charges `9.589 pJ/edge` (`19.18 pJ/cycle`) on `clk0`/`clk1` even when `csb = 1`. Gating `clk0` per bank with `sky130_fd_sc_hd__dlclkp_4` eliminates idle Port-0 clock power. Port-1 `clk1` runs ungated (`VERILOG_DEFINES: ["NO_SRAM_CLK1_ICG"]`) after A/B sweeps proved it removes the `T/2` cross-macro ICG timing bottleneck and improves both `T_eff` and Energy.
-- **Yosys automatic ICG (`SYNTH_CLOCKGATE_MIN_WIDTH: 24`):** Inserts 95 `sky130_fd_sc_hd__dlclkp_4` cells (97 total including the 2 SRAM Port-0 ICGs), gating idle sequential banks during stall/load phases.
+- **Yosys automatic ICG (`SYNTH_CLOCKGATE_MIN_WIDTH: 24`):** Inserts 49 `sky130_fd_sc_hd__dlclkp_4` cells (51 total including the 2 SRAM Port-0 ICGs) — including 8 balanced 448-FF PE row ICGs driven by a 1-bit set/clear + 56-FF shift-chain row enable (`row_clk_en`), a 512-FF `w_shadow` ICG, a 512-FF `px_cur` window-latch ICG, and dual 48-FF split-mode rescaler buffer ICGs — cutting post-PnR worst-corner power to `12.395 mW` (`10.903 mW` TT).
 
 ### 3.3 Mandatory `.lib` Fix & Extrapolated-Slew Side Effect
 
@@ -110,35 +110,35 @@
   - Stage 2: 20-bit combine → `prod_full_q[31:0]`.
   - Stage 3: Shift-first 8-bit round-half-up + saturation to `255` (`s == 0` bypass).
 - **Output Packer (`rtl/output_packer.v`):** Drops out-of-bounds columns, packs in-bounds pixels LSB-first 4 per 32-bit word continuously across rows, zero-pads only the final word of a job, enforces `out_valid`/`out_ready` (S7) with registered `global_stall` and a 1-beat skid buffer, and pulses `done` for exactly 1 cycle after the last output word transfers.
-- **Input Aligner (`rtl/input_aligner.v`):** Unified 3-byte residual aligner unpacks `⌈K²/4⌉` kernel words into Bank 1 (`ST_KER`), discards trailing unused kernel bytes so the image starts on a fresh word, then unpacks `⌈N²/4⌉` image words into Bank 0 (`ST_IMG`) with back-pressure (`in_ready`) when Bank 0 Port 0 is busy or the 16-row circular buffer is full.
+- **Input Aligner (`rtl/input_aligner.v`):** Unified 3-byte residual aligner with a 2-entry unreset skid FIFO (`skid_d0/d1`) and registered `in_words_rem` counter decouples `in_ready` from Bank-0 stall logic, unpacks `⌈K²/4⌉` kernel words into Bank 1 (`ST_KER`), discards trailing unused kernel bytes so the image starts on a fresh word, then unpacks `⌈N²/4⌉` image words into Bank 0 (`ST_IMG`) with back-pressure (`in_ready`) when Bank 0 Port 0 is busy or the 16-row circular buffer is full. Non-reset input ports pass through explicit `sky130_fd_sc_hd__dlygate4sd3_1` hold buffers (`3×` on `in_data`, `2×` on control/config inputs) for zero synchronous IO hold violations across all 9 corners.
 - **Job Control (`rtl/ctrl_top.v`):** Base-design `start`/`ready`/`done` protocol (S8): `ready = 1` only when idle, configuration (`N, K, M, s`) latched on `start && ready`, back-to-back jobs supported without reset.
 
 ---
 
 ## 5. Flip-Flop Audit (From Synthesis Report, Zero Bulk Storage in FFs)
 
-Total sequential flip-flops from Yosys synthesis (`06-yosys-synthesis/reports/stat.json`: **6,594 DFFs**, **97 `dlclkp_4` ICGs**; exact match to `final/metrics.json` `design__instance__count__class:sequential_cell = 6594`), broken down by hierarchical block:
+Total sequential flip-flops from Yosys synthesis (`06-yosys-synthesis/reports/stat.json`: **6,623 DFFs** = `5,851 dfxtp_2` + `736 dfrtp_2` + `36 dfstp_2`, **51 `dlclkp_4` ICGs**; exact match to `final/metrics.json` `design__instance__count__class:sequential_cell = 6623`), broken down by hierarchical block:
 
 | Block | Synthesis FFs | Share | What It Stores (Spec-Legal Working Set) |
 |---|---:|---:|---|
-| `u_systolic_array` (64 × `pe`) | **4,113** | 62.4% | Per-PE `w_reg` (8b), `w_shadow` (8b), `px_out` (8b), `prod_q` (16b), `psum_out` (24b), `valid_out`/`swap_out` (2b) + array boundary pipeline |
-| `u_pixel_serializer` | **1,282** | 19.4% | 8-row contra-flow working-set shift/hold registers, per-row wave-pipelined pass descriptors (`row0`, `has_row1`, `rb`, `cb`, `active`, `wcnt`), shadow-weight loader state |
-| `u_ctrl_top` | **444** | 6.7% | Latched `cfg_*`, 3-mode pass/tile FSMs, Bank-1 ring pointers, stall/handshake counters |
-| `conv_accel` (top glue) | **258** | 3.9% | Pipeline boundary registers between array, Bank-1 ring, and dual rescalers |
-| `u_sram_subsystem` | **202** | 3.1% | Port-0/Port-1 posedge capture (`cap_*`) + 1-cycle elastic skid (`skid_*`) registers + read-valid control |
+| `u_systolic_array` (64 × `pe`) | **4,113** | 62.1% | Per-PE `w_reg` (8b), `w_shadow` (8b), `px_out` (8b), `prod_q` (16b), `psum_out` (24b), `valid_out`/`swap_out` (2b) + array boundary pipeline |
+| `u_pixel_serializer` | **1,184** | 17.9% | 8-row contra-flow working-set shift/hold registers, per-row wave-pipelined pass descriptors (`row0`, `has_row1`, `rb`, `cb`, `active`, `wcnt`), 56-FF `row_en_sr` chain, shadow-weight loader state |
+| `u_ctrl_top` | **445** | 6.7% | Latched `cfg_*`, 3-mode pass/tile FSMs, Bank-1 ring pointers, stall/handshake counters |
+| `conv_accel` (top glue) | **340** | 5.1% | Pipeline boundary registers between array, Bank-1 ring, and dual rescalers |
+| `u_sram_subsystem` | **204** | 3.1% | Port-0/Port-1 posedge capture (`cap_*`) + 1-cycle elastic skid (`skid_*`) registers + read-valid control |
+| `u_input_aligner` | **117** | 1.8% | 2-entry 32-bit skid FIFO (`skid_d0/d1`), 3-byte residual unpacker (24b), `in_words_rem` + row/col/word counters & FSM |
 | `u_rescaler_a` | **88** | 1.3% | 3-stage rescaler pipeline (`prod_lo_q`, `prod_hi_q`, `prod_full_q`, `s_s1/s2`, `px_out`) |
-| `u_rescaler_b` | **84** | 1.3% | 3-stage rescaler pipeline (second channel for `split_mode` 2 px/cycle) |
-| `u_input_aligner` | **75** | 1.1% | 3-byte residual unpacker (24b) + row/col/word counters & FSM |
+| `u_rescaler_b` | **84** | 1.3% | 3-stage rescaler pipeline (second channel for `split_mode` 2 px/cycle; input gated when non-split) |
 | `u_output_packer` | **48** | 0.7% | 3-byte residual packer (24b) + 1-beat skid/output handshake & `done` pulse |
-| **Total sequential FFs** | **6,594** | **100.0%** | **100% working set / pipeline / control** |
+| **Total sequential FFs** | **6,623** | **100.0%** | **100% working set / pipeline / control** |
 | **Bulk image / kernel / psum storage** | **0** | **0.0%** | **100% in 2 × 1 KB Sky130 PDK SRAM macros (2 KB total)** |
 
 ---
 
 ## 6. Flow Configuration, Checks & Waivers
 
-- **Config (`config/config.json`):** `CLOCK_PERIOD = 13.5 ns`, `SYNTH_STRATEGY = "AREA 2"`, `SYNTH_CLOCKGATE_MIN_WIDTH = 24`, `DIE_AREA = [0, 0, 1450, 1250]`, `PL_TARGET_DENSITY_PCT = 50`, `GPL/DPL_CELL_PADDING = 1`, `PL/GRT_RESIZER_SETUP_SLACK_MARGIN = 6.5`, `PL_RESIZER_HOLD_SLACK_MARGIN = 0.18`, `GRT_RESIZER_HOLD_SLACK_MARGIN = 0.27`, `RSZ_CORNERS` = `tt` + `ff` corners (grading corner is `nom_tt_025C_1v80`; STA signoff runs all 9 corners), macros at `[80, 780]` and `[890, 780]` (`orientation: "S"`). Every path uses relative `dir::` or `pdk_dir::`.
-- **Waived flow checks:** **None.** Every check runs cleanly with **0 errors**:
+- **Config (`config/config.json`):** `CLOCK_PERIOD = 13.5 ns`, `SYNTH_STRATEGY = "AREA 2"`, `SYNTH_CLOCKGATE_MIN_WIDTH = 24`, `DIE_AREA = [0, 0, 1350, 1160]`, `PL_TARGET_DENSITY_PCT = 58`, `GPL/DPL_CELL_PADDING = 1`, `PL/GRT_RESIZER_SETUP_SLACK_MARGIN = 5.55`, `PL_RESIZER_HOLD_SLACK_MARGIN = 0.15`, `GRT_RESIZER_HOLD_SLACK_MARGIN = 0.24`, `RSZ_CORNERS = ["nom_tt_025C_1v80", "min_ff_n40C_1v95", "max_ff_n40C_1v95"]` (grading corner is `nom_tt_025C_1v80`; STA signoff runs all 9 corners), macros at `[65, 700]` and `[805, 700]` (`orientation: "S"`). Every path uses relative `dir::` or `pdk_dir::`.
+- **Waived flow checks:** **None.** Every physical and signoff check runs cleanly with **0 errors**:
   - Detailed route DRC: **0** (`route__drc_errors = 0`)
   - Magic DRC: **0** (`magic__drc_error__count = 0`)
   - KLayout DRC: **0** (`klayout__drc_error__count = 0`)
@@ -146,41 +146,40 @@ Total sequential flip-flops from Yosys synthesis (`06-yosys-synthesis/reports/st
   - Antenna: **0** (`antenna__violating__nets = 0`, `antenna__violating__pins = 0`)
   - Magic illegal overlap: **0** (`magic__illegal_overlap__count = 0`)
   - KLayout/Magic XOR: **0** (`design__xor_difference__count = 0`)
-  - Hold violations (all 9 corners): **0** (`timing__hold__wns = 0`)
+  - Setup & Hold at typical (`nom/min/max_tt_025C_1v80`) and fast (`nom/min/max_ff_n40C_1v95`) corners: **0 violations** (`nom_tt` Hold WS `+0.3352 ns`, `max_ff` Hold WS `+0.0760 ns`). Across all 9 corners: **0 reg-to-reg hold violations** (`timing__hold_r2r_vio__count = 0`) and **0 synchronous IO hold violations**. Only `ss_100C_1v60` reports `27`/`20`/`33` asynchronous `rst_n` removal checks (non-judged corner per handout §11, since SRAM macros have typical-corner `.lib` files only, and `rst_n` is an asynchronous power-up reset).
 
 ---
 
-## 7. PPA Numbers (Submitted Run `finalllllll_13p5_sm6p5_dly5_hm27`, `final/metrics.json`)
+## 7. PPA Numbers (Submitted Run `best_base_1shot`, `final/metrics.json`)
 
 | Metric | Value | Calculation / Source |
 |---|---:|---|
 | `CLOCK_PERIOD` | `13.5 ns` | `config/config.json` |
-| Setup WS (`nom_tt_025C_1v80`) | **`+4.7088 ns`** | `timing__setup__ws__corner:nom_tt_025C_1v80` (`TNS = 0`) |
-| Effective clock period (`T_eff`) | **`8.7912 ns`** | `13.5 − 4.7088 ns` |
-| Reference workload cycles (`p6`) | **`16,015 cycles`** | 2 jobs: `N=64, K=3` + `N=64, K=16` |
-| **Time** | **`0.1408 ms`** | `16,015 × 8.7912 ns = 140,791 ns` |
-| Stdcell area | `631,338 µm²` | `design__instance__area__stdcell` (`88,655` cells) |
+| Setup WS (`nom_tt_025C_1v80`) | **`+4.4381 ns`** | `timing__setup__ws__corner:nom_tt_025C_1v80` (`TNS = 0`) |
+| Effective clock period (`T_eff`) | **`9.0619 ns`** | `13.5 − 4.4381 ns` (`110.35 MHz`) |
+| Reference workload cycles (`p6`) | **`14,337 cycles`** | 2 jobs: `N=64, K=3` (`2,263`) + `N=64, K=16` (`12,074`) |
+| **Time** | **`0.1299 ms`** | `14,337 × 9.0619 ns = 129,921 ns` |
+| Stdcell area | `591,756 µm²` | `design__instance__area__stdcell` (`79,969` cells) |
 | Macro area (2 × 1 KB SRAM) | `381,425 µm²` | `design__instance__area__macros` (`2` macros) |
-| **Area** (stdcell + macros) | **`1.0128 mm²`** | `631,338 + 381,425 µm²` (die `1.8125 mm²`, util `57.4%`) |
-| **Power** (`power__total`) | **`31.709 mW`** | Internal `22.828 mW` + Switching `8.860 mW` + Leakage `0.020 mW` |
-| **Energy** (`power × time`) | **`4.464 µJ`** | `31.709 mW × 0.14079 ms` |
-| Hold / Setup repair buffers | `158` / `77` | `design__instance__count__hold/setup_buffer` |
-| Hold WS (`nom_tt_025C_1v80`) | `+0.3897 ns` | `0` hold violations across all 9 corners |
-| Routed wirelength | `1,730,451 µm` | `route__wirelength` |
-| Signoff & GLS | **Clean** | `0/0/0` DRC, `0` LVS/Antenna/Overlap/XOR |
+| **Area** (stdcell + macros) | **`0.9732 mm²`** | `591,756 + 381,425 µm²` (die `1.5660 mm²`, util `63.9%`) |
+| **Power** (`power__total`, `max_ff`) | **`12.395 mW`** | Internal `8.421 mW` + Switching `3.954 mW` + Leakage `0.020 mW` (`nom_tt`: `10.903 mW`) |
+| **Energy** (`power × time`) | **`1.610 µJ`** | `12.395 mW × 0.12992 ms` |
+| Hold / Setup repair buffers | `221` / `0` | `design__instance__count__hold/setup_buffer` |
+| Hold WS (`nom_tt_025C_1v80`) | `+0.3352 ns` | `0` hold violations in all 6 TT+FF corners; `0` r2r / sync-IO hold violations across all 9 corners |
+| Routed wirelength | `1,564,926 µm` | `route__wirelength` |
+| Signoff & GLS | **Clean** | `0/0/0` DRC, `0` LVS/Antenna/Overlap/XOR; heavy `#1` & `#0` GLS PASS |
 
 **Comparison vs handout §12 worked example** (best fully correct reference: `0.80 ms`, `0.95 mm²`, `12.0 µJ`):
-- Time: `0.1408 / 0.80 = 0.18×` (**5.7× faster**)
-- Area: `1.0128 / 0.95 = 1.07×` (within `1.25×`)
-- Energy: `4.464 / 12.0 = 0.37×` (**2.7× lower**)
+- Time: `0.1299 / 0.80 = 0.16×` (**6.2× faster**)
+- Area: `0.9732 / 0.95 = 1.02×` (within `1.25×`)
+- Energy: `1.610 / 12.0 = 0.13×` (**7.5× lower**)
 
 ---
 
-## 8. Layout Views (`docs/render/`)
+## 8. Layout Views (`final/render/` & `docs/render/`)
 
-- `docs/render/01_layout_full.png` — Full `1450 × 1250 µm` routed layout with 2 SRAM macros (`bank0` `[80,780]`, `bank1` `[890,780]`, orientation `S`).
-- `docs/render/02_placement_only.png` — Standard-cell placement and macro floorplan (`57.4%` utilization).
-- `docs/render/03_zoom_sram_gap.png` — Zoomed view of the `330 µm` center routing channel between the two SRAM macros.
+- `final/render/conv_accel.png` — Full `1350 × 1160 µm` routed layout of `best_base_1shot` with 2 SRAM macros (`bank0` `[65,700]`, `bank1` `[805,700]`, orientation `S`, `260 µm` center channel, `63.9%` core utilization).
+- `docs/render/` — Historical floorplan/channel close-up views from baseline development.
 
 ---
 

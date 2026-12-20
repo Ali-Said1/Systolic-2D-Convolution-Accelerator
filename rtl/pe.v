@@ -19,6 +19,7 @@ module pe (
   input  wire        clk,
   input  wire        rst_n,
   input  wire        en,
+  input  wire        row_en,
   input  wire        job_clear,
 
   // Shadow weight shift chain (North -> South, 1 hop/cycle)
@@ -45,11 +46,9 @@ module pe (
 
   assign w_shift_out = w_shadow;
 
-  // Stage 1: operand-isolated 8x8 unsigned multiply (zero-weight gating)
+  // Stage 1: direct 8x8 unsigned multiply (removes redundant w_nz/px_eff gates)
   wire [7:0]  w_use    = swap_in ? w_shadow : w_reg;
-  wire        w_nz     = |w_use;
-  wire [7:0]  px_eff   = w_nz ? px_in : 8'd0;
-  wire [15:0] prod_d   = px_eff * w_use;
+  wire [15:0] prod_d   = px_in * w_use;
 
   // Stage 2: 24-bit accumulate inside PE
   wire [23:0] psum_d   = psum_in + {8'd0, prod_q};
@@ -67,19 +66,21 @@ module pe (
     end
   end
 
-  // Pure datapath FFs (no async reset; qualified by valid_out / swap_in)
+  // Shadow weights stay on global en & w_shift_en (1 balanced 512-FF ICG)
   always @(posedge clk) begin
-    if (en) begin
-      px_out <= px_in;
-      prod_q <= prod_d;
-      if (w_shift_en) begin
-        w_shadow <= w_shift_in;
-      end
+    if (en && w_shift_en) begin
+      w_shadow <= w_shift_in;
+    end
+  end
+
+  // Pure datapath FFs share balanced per-row ICG (row_en = en & row_clk_en[r])
+  always @(posedge clk) begin
+    if (row_en) begin
+      px_out   <= px_in;
+      prod_q   <= prod_d;
+      psum_out <= psum_d;
       if (swap_in) begin
         w_reg <= w_shadow;
-      end
-      if (valid_in) begin
-        psum_out <= psum_d;
       end
     end
   end

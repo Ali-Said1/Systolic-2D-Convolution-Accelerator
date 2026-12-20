@@ -20,6 +20,9 @@ module systolic_array (
   input  wire        en,
   input  wire        job_clear,
 
+  // Per-row active enable for balanced 8x448-FF row-level clock gating
+  input  wire [7:0]  row_clk_en,
+
   // Shadow weight shift interface (North edge, 8 bytes/cycle, 8 cycles = 64 weights)
   input  wire        w_shift_en,
   input  wire [63:0] w_load_bus,
@@ -67,6 +70,7 @@ module systolic_array (
     end
 
     for (r = 0; r < 8; r = r + 1) begin : gen_row
+      wire row_en_r = en & row_clk_en[r];
       assign px_h[r*9] = px_edge_bus[8*r +: 8];
 
       if (r % 2 == 0) begin : gen_even_row
@@ -77,6 +81,7 @@ module systolic_array (
             .clk         (clk),
             .rst_n       (rst_n),
             .en          (en),
+            .row_en      (row_en_r),
             .job_clear   (job_clear),
             .w_shift_en  (w_shift_en),
             .w_shift_in  (w_v[r*8 + c]),
@@ -99,6 +104,7 @@ module systolic_array (
             .clk         (clk),
             .rst_n       (rst_n),
             .en          (en),
+            .row_en      (row_en_r),
             .job_clear   (job_clear),
             .w_shift_en  (w_shift_en),
             .w_shift_in  (w_v[r*8 + c]),
