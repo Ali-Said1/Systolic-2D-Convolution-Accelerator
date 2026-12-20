@@ -1,101 +1,85 @@
-// pe.v - Output-Stationary Processing Element (CMPG307 Convolution Accelerator)
+// pe.v - Pipelined 2-Stage Weight-Stationary PE (CMPG307 64-PE Snaked WS)
 //
-// Performs 1 unsigned 8x8 MAC per enabled valid cycle into a 24-bit accumulator
-// (exact for worst-case K=16: 256 * 255 * 255 = 16,646,400 < 2^24 - 1).
-// Forwards pixels east, weights/tokens south (1 hop/cycle, no broadcast),
-// and snapshots acc into a 24-bit shadow drain_reg on last_mac_in for
-// shift-up draining out of Row 0.
+// Stage 1 (cycle t):   prod_q <= px_in * w_use (16-bit), px_out <= px_in
+// Stage 2 (cycle t+1): psum_out <= psum_in + {8'd0, prod_q} (24-bit)
 //
-// Low-power enhancements (grounded in MaskPE / Eyeriss operand isolation):
-//   - Operand isolation on w_in (gated to 0 when valid_in==0) eliminates idle
-//     8x8 multiplier switching during bubble/load/drain cycles.
-//   - prod_q (16 FFs) gated by (en & valid_in) for fine-grained ICG eligibility.
+// Because px_in arrives 1 cycle ahead of psum_in, the 8x8 multiplier and
+// 24-bit adder are completely decoupled with ZERO extra psum registers.
+// Wave-pipelined swap_in enters 1 cycle ahead of psum_in so w_reg swaps
+// cleanly on the exact first pixel of the next pass with 0 flush cycles.
+//
+// Flip-flops: 8 (w_reg) + 8 (w_shadow) + 8 (px_out) + 16 (prod_q)
+//             + 24 (psum_out) + 1 (valid_out) + 1 (swap_out) = 66 FFs/PE
+//             (4,224 FFs total vs 5,376 in OS -> -1,152 FFs).
+// Verilog-2005 compliant.
 
 `timescale 1ns/1ps
 
 module pe (
-  input         clk,          // System clock, rising edge
-  input         rst_n,        // Asynchronous active-low reset
-  input         en,           // Global pipeline enable (~global_stall)
-  input         job_clear,    // Synchronous clear between back-to-back jobs
+  input  wire        clk,
+  input  wire        rst_n,
+  input  wire        en,
+  input  wire        job_clear,
 
-  input         valid_in,     // Valid MAC operand token from north
-  input         last_mac_in,  // Final MAC of current output pixel from north
-  input         shift_up,     // Shift-up enable for shadow drain chain
+  // Shadow weight shift chain (North -> South, 1 hop/cycle)
+  input  wire        w_shift_en,
+  input  wire [7:0]  w_shift_in,
+  output wire [7:0]  w_shift_out,
 
-  input  [7:0]  px_in,        // 8-bit unsigned pixel from west neighbor
-  input  [7:0]  w_in,         // 8-bit unsigned weight from north neighbor
-  input  [23:0] drain_in,     // 24-bit shadow drain value from south neighbor
+  // Pixel datapath (1 hop/cycle horizontal, 1 cycle ahead of psum_in)
+  input  wire [7:0]  px_in,
+  output reg  [7:0]  px_out,
 
-  output reg        valid_out,     // Registered valid token to south neighbor
-  output reg        last_mac_out,  // Registered last_mac token to south neighbor
-  output reg [7:0]  px_out,        // Registered pixel to east neighbor
-  output reg [7:0]  w_out,         // Registered weight to south neighbor
-  output     [23:0] drain_out      // Shadow drain value to north neighbor / mux
+  // Partial-sum + control snake (1 hop/cycle along 64-PE snake)
+  input  wire        valid_in,
+  input  wire        swap_in,
+  input  wire [23:0] psum_in,
+  output reg         valid_out,
+  output reg         swap_out,
+  output reg  [23:0] psum_out
 );
 
-  reg [23:0] acc;        // 24-bit running sum for assigned output pixel
-  reg [23:0] drain_reg;  // 24-bit shadow register for overlapped draining
-  reg [15:0] prod_q;     // Stage-1 registered 8x8 product
-  reg        valid_p;    // Stage-1 pipelined valid token for Stage-2 MAC
-  reg        last_mac_p; // Stage-1 pipelined last_mac token for Stage-2 MAC
+  reg [7:0]  w_reg;
+  reg [7:0]  w_shadow;
+  reg [15:0] prod_q;
 
-  // Stage 1: operand-isolated 8x8 unsigned multiply; Stage 2: 24-bit accumulate.
-`ifdef NO_PE_OP_ISOLATION
-  wire [7:0]  w_eff = w_in;
-`else
-  wire [7:0]  w_eff = valid_in ? w_in : 8'd0;
-`endif
-  wire [15:0] prod_d  = px_in * w_eff;
-  wire [23:0] mac_sum = acc + {8'd0, prod_q};
+  assign w_shift_out = w_shadow;
 
-  assign drain_out = drain_reg;
+  // Stage 1: operand-isolated 8x8 unsigned multiply (zero-weight gating)
+  wire [7:0]  w_use    = swap_in ? w_shadow : w_reg;
+  wire        w_nz     = |w_use;
+  wire [7:0]  px_eff   = w_nz ? px_in : 8'd0;
+  wire [15:0] prod_d   = px_eff * w_use;
+
+  // Stage 2: 24-bit accumulate inside PE
+  wire [23:0] psum_d   = psum_in + {8'd0, prod_q};
 
   always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      acc          <= 24'd0;
-      valid_out    <= 1'b0;
-      last_mac_out <= 1'b0;
-      valid_p      <= 1'b0;
-      last_mac_p   <= 1'b0;
+      valid_out <= 1'b0;
+      swap_out  <= 1'b0;
     end else if (job_clear) begin
-      acc          <= 24'd0;
-      valid_out    <= 1'b0;
-      last_mac_out <= 1'b0;
-      valid_p      <= 1'b0;
-      last_mac_p   <= 1'b0;
+      valid_out <= 1'b0;
+      swap_out  <= 1'b0;
     end else if (en) begin
-      // Systolic hop tokens advance every enabled cycle (1 hop/cycle unchanged).
-      valid_out    <= valid_in;
-      last_mac_out <= last_mac_in;
-      valid_p      <= valid_in;
-      last_mac_p   <= last_mac_in;
-
-      // Stage 2: on the final MAC of a tile, acc clears to 0 for the next row.
-      if (valid_p && last_mac_p) begin
-        acc <= 24'd0;
-      end else if (valid_p) begin
-        acc <= mac_sum;
-      end
+      valid_out <= valid_in;
+      swap_out  <= swap_in;
     end
   end
 
-  // Pure datapath registers (no async reset, no job_clear): consumers are
-  // always qualified by valid_out / valid_p / last_mac_p or tile_drain_ready.
+  // Pure datapath FFs (no async reset; qualified by valid_out / swap_in)
   always @(posedge clk) begin
     if (en) begin
       px_out <= px_in;
-      w_out  <= w_in;
-
-      if (valid_in) begin
-        prod_q <= prod_d;
+      prod_q <= prod_d;
+      if (w_shift_en) begin
+        w_shadow <= w_shift_in;
       end
-
-      // Independent of valid_p so overlapped shift_up is never suppressed.
-      if (valid_p && last_mac_p) begin
-        drain_reg <= mac_sum;
-      end else if (shift_up) begin
-        drain_reg <= drain_in;
+      if (swap_in) begin
+        w_reg <= w_shadow;
+      end
+      if (valid_in) begin
+        psum_out <= psum_d;
       end
     end
   end
