@@ -4,7 +4,7 @@
 **Team repo:** `Systolic-2D-Convolution-Accelerator`  
 **Top module:** `conv_accel` (Verilog-2005), `rtl/conv_accel.v`  
 **Process / flow:** sky130A PDK, LibreLane 3.0.14, typical corner (`nom_tt_025C_1v80`)  
-**Submitted run:** `finalllllll_13p5_sm6p5_dly5_hm27` (`final/metrics.json`)  
+**Submitted run:** `finalFIXED_13p5_sm6p5_dly5_hm27` (`final/metrics.json`)  
 **Required per:** project handout §13 Table 2 (`docs/design.md`) and §5/§6/§7/§8
 
 ---
@@ -41,7 +41,7 @@
 **Why WS over OS (with numbers).** Compared to our earlier Output-Stationary (OS) 3-SRAM baseline (`opt8_14.5ns`: `22,185` cycles on `p6`, `53.505 mW`, `10.308 µJ`), the wave-pipelined snaked WS array:
 - Cuts `p6` (`N=64, K=3` + `N=64, K=16`) cycles from `22,185` → **`16,015` cycles (-27.8%)** with 0-flush pass handoffs and dual-chain `split_mode` for `K ≤ 4`.
 - Eliminates PE accumulator drain muxes (`66 FFs/PE` vs `84 FFs/PE` in pipelined OS → `4,113` total array FFs).
-- Drops total power from `53.505 mW` → **`31.709 mW` (-40.7%)** and Energy from `10.308 µJ` → **`4.464 µJ` (-56.7%)**.
+- Drops total power from `53.505 mW` → **`36.133 mW` (-32.5%)** and Energy from `10.308 µJ` → **`4.899 µJ` (-52.5%)**.
 
 **Source.** S2 (TPU weight-stationary 8-bit MAC array), S3 (Gemmini WS/OS dataflows), S5 (Kung nearest-neighbour one-hop/cycle discipline). Fixed by handout §4/§Specification: exactly 8×8 identical PEs, neighbour-only, one hop/cycle, every convolution MAC inside the array.
 
@@ -117,20 +117,20 @@
 
 ## 5. Flip-Flop Audit (From Synthesis Report, Zero Bulk Storage in FFs)
 
-Total sequential flip-flops from Yosys synthesis (`06-yosys-synthesis/reports/stat.json`: **6,594 DFFs**, **97 `dlclkp_4` ICGs**; exact match to `final/metrics.json` `design__instance__count__class:sequential_cell = 6594`), broken down by hierarchical block:
+Total sequential flip-flops from Yosys synthesis (`06-yosys-synthesis/reports/stat.json`: **6,595 DFFs**, **97 `dlclkp_4` ICGs**; exact match to `final/metrics.json` `design__instance__count__class:sequential_cell = 6595`), broken down by hierarchical block:
 
 | Block | Synthesis FFs | Share | What It Stores (Spec-Legal Working Set) |
 |---|---:|---:|---|
 | `u_systolic_array` (64 × `pe`) | **4,113** | 62.4% | Per-PE `w_reg` (8b), `w_shadow` (8b), `px_out` (8b), `prod_q` (16b), `psum_out` (24b), `valid_out`/`swap_out` (2b) + array boundary pipeline |
 | `u_pixel_serializer` | **1,282** | 19.4% | 8-row contra-flow working-set shift/hold registers, per-row wave-pipelined pass descriptors (`row0`, `has_row1`, `rb`, `cb`, `active`, `wcnt`), shadow-weight loader state |
-| `u_ctrl_top` | **444** | 6.7% | Latched `cfg_*`, 3-mode pass/tile FSMs, Bank-1 ring pointers, stall/handshake counters |
+| `u_ctrl_top` | **445** | 6.7% | Latched `cfg_*`, 3-mode pass/tile FSMs, Bank-1 ring pointers, stall/handshake & `done_seen` control |
 | `conv_accel` (top glue) | **258** | 3.9% | Pipeline boundary registers between array, Bank-1 ring, and dual rescalers |
 | `u_sram_subsystem` | **202** | 3.1% | Port-0/Port-1 posedge capture (`cap_*`) + 1-cycle elastic skid (`skid_*`) registers + read-valid control |
 | `u_rescaler_a` | **88** | 1.3% | 3-stage rescaler pipeline (`prod_lo_q`, `prod_hi_q`, `prod_full_q`, `s_s1/s2`, `px_out`) |
 | `u_rescaler_b` | **84** | 1.3% | 3-stage rescaler pipeline (second channel for `split_mode` 2 px/cycle) |
 | `u_input_aligner` | **75** | 1.1% | 3-byte residual unpacker (24b) + row/col/word counters & FSM |
 | `u_output_packer` | **48** | 0.7% | 3-byte residual packer (24b) + 1-beat skid/output handshake & `done` pulse |
-| **Total sequential FFs** | **6,594** | **100.0%** | **100% working set / pipeline / control** |
+| **Total sequential FFs** | **6,595** | **100.0%** | **100% working set / pipeline / control** |
 | **Bulk image / kernel / psum storage** | **0** | **0.0%** | **100% in 2 × 1 KB Sky130 PDK SRAM macros (2 KB total)** |
 
 ---
@@ -150,29 +150,29 @@ Total sequential flip-flops from Yosys synthesis (`06-yosys-synthesis/reports/st
 
 ---
 
-## 7. PPA Numbers (Submitted Run `finalllllll_13p5_sm6p5_dly5_hm27`, `final/metrics.json`)
+## 7. PPA Numbers (Submitted Run `finalFIXED_13p5_sm6p5_dly5_hm27`, `final/metrics.json`)
 
 | Metric | Value | Calculation / Source |
 |---|---:|---|
 | `CLOCK_PERIOD` | `13.5 ns` | `config/config.json` |
-| Setup WS (`nom_tt_025C_1v80`) | **`+4.7088 ns`** | `timing__setup__ws__corner:nom_tt_025C_1v80` (`TNS = 0`) |
-| Effective clock period (`T_eff`) | **`8.7912 ns`** | `13.5 − 4.7088 ns` |
+| Setup WS (`nom_tt_025C_1v80`) | **`+5.0336 ns`** | `timing__setup__ws__corner:nom_tt_025C_1v80` (`TNS = 0`) |
+| Effective clock period (`T_eff`) | **`8.4664 ns`** | `13.5 − 5.0336 ns` |
 | Reference workload cycles (`p6`) | **`16,015 cycles`** | 2 jobs: `N=64, K=3` + `N=64, K=16` |
-| **Time** | **`0.1408 ms`** | `16,015 × 8.7912 ns = 140,791 ns` |
-| Stdcell area | `631,338 µm²` | `design__instance__area__stdcell` (`88,655` cells) |
+| **Time** | **`0.1356 ms`** | `16,015 × 8.4664 ns = 135,589 ns` |
+| Stdcell area | `633,305 µm²` | `design__instance__area__stdcell` (`89,742` cells) |
 | Macro area (2 × 1 KB SRAM) | `381,425 µm²` | `design__instance__area__macros` (`2` macros) |
-| **Area** (stdcell + macros) | **`1.0128 mm²`** | `631,338 + 381,425 µm²` (die `1.8125 mm²`, util `57.4%`) |
-| **Power** (`power__total`) | **`31.709 mW`** | Internal `22.828 mW` + Switching `8.860 mW` + Leakage `0.020 mW` |
-| **Energy** (`power × time`) | **`4.464 µJ`** | `31.709 mW × 0.14079 ms` |
-| Hold / Setup repair buffers | `158` / `77` | `design__instance__count__hold/setup_buffer` |
-| Hold WS (`nom_tt_025C_1v80`) | `+0.3897 ns` | `0` hold violations across all 9 corners |
-| Routed wirelength | `1,730,451 µm` | `route__wirelength` |
-| Signoff & GLS | **Clean** | `0/0/0` DRC, `0` LVS/Antenna/Overlap/XOR |
+| **Area** (stdcell + macros) | **`1.0147 mm²`** | `633,305 + 381,425 µm²` (die `1.8125 mm²`, util `57.5%`) |
+| **Power** (`power__total`) | **`36.133 mW`** | Internal `25.675 mW` + Switching `10.437 mW` + Leakage `0.020 mW` |
+| **Energy** (`power × time`) | **`4.899 µJ`** | `36.133 mW × 0.13559 ms` |
+| Hold / Setup repair buffers | `3,048` / `89` | `design__instance__count__hold/setup_buffer` |
+| Hold WS (`nom_tt_025C_1v80`) | `+0.4227 ns` | `0` hold violations across all 9 corners |
+| Routed wirelength | `1,763,177 µm` | `route__wirelength` |
+| Signoff & GLS | **Clean** | `0/0/0` DRC, `0` LVS/Antenna/Overlap/XOR; **26/26** `#0` GLS (6 public + 20 hidden) |
 
 **Comparison vs handout §12 worked example** (best fully correct reference: `0.80 ms`, `0.95 mm²`, `12.0 µJ`):
-- Time: `0.1408 / 0.80 = 0.18×` (**5.7× faster**)
-- Area: `1.0128 / 0.95 = 1.07×` (within `1.25×`)
-- Energy: `4.464 / 12.0 = 0.37×` (**2.7× lower**)
+- Time: `0.1356 / 0.80 = 0.17×` (**5.9× faster**)
+- Area: `1.0147 / 0.95 = 1.07×` (within `1.25×`)
+- Energy: `4.899 / 12.0 = 0.41×` (**2.45× lower**)
 
 ---
 

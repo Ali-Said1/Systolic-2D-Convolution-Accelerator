@@ -143,6 +143,7 @@ module ctrl_top (
 
   // Unified Bank 1 Port 1 drain engine
   reg        dr_act;
+  reg        done_seen;    // Latches 1-cycle done_in if it fires while still in ST_RUN
   reg [3:0]  dr_slot;      // 0..2 in mid/multi, 0..11 in split_mode
   reg [5:0]  dr_x;         // pixel index (normal) or 2-px halfword index (split_mode)
   reg [2:0]  dr_rows_pend; // normal mode pending rows
@@ -260,7 +261,7 @@ module ctrl_top (
   wire       swap_safe   = (!launched_any) || (cyc_since_launch >= 9'd77);
   assign wload_start     = (state == ST_RUN) && !all_launched && !w_ready && !w_started
                            && !wload_busy && !psum_rd_busy && !dr_act && !dr_will_start
-                           && swap_safe;
+                           && (dr_rows_pend == 3'd0) && swap_safe;
   assign wload_rb        = rb;
   assign wload_cb        = cb;
 
@@ -414,6 +415,7 @@ module ctrl_top (
       out_x            <= 6'd0;
       wr_slot          <= 2'd0;
       dr_act           <= 1'b0;
+      done_seen        <= 1'b0;
       dr_slot          <= 4'd0;
       dr_x             <= 6'd0;
       dr_rows_pend     <= 3'd0;
@@ -489,6 +491,7 @@ module ctrl_top (
             out_x            <= 6'd0;
             wr_slot          <= 2'd0;
             dr_act           <= 1'b0;
+      done_seen        <= 1'b0;
             dr_slot          <= 4'd0;
             dr_x             <= 6'd0;
             dr_rows_pend     <= 3'd0;
@@ -525,6 +528,9 @@ module ctrl_top (
         end
 
         ST_RUN: begin
+          if (done_in) begin
+            done_seen <= 1'b1;
+          end
           if (en) begin
             // 1. Track weight load progress
             if (wload_start) begin
@@ -737,17 +743,17 @@ module ctrl_top (
                 end else begin
                   dr_x <= dr_x + 6'd1;
                 end
-              end else if (dr_pend_next != 3'd0) begin
+              end else if ((dr_pend_next != 3'd0) && !wload_busy) begin
                 dr_act  <= 1'b1;
                 dr_x    <= 6'd0;
                 if (multi_blk) dr_slot <= 4'd1;
               end
             end
 
-            // 6. Transition to ST_WAIT_DONE
+            // 6. Transition to ST_WAIT_DONE (or directly to ST_IDLE if done_in already pulsed)
             if (all_launched && (q_cnt == 3'd0) && !dr_act && !dr_v1 && !dr_v2 && !any_row_active
                 && (split_mode ? (sp_rows_done == cfg_o_q && !bp_v) : (dr_rows_pend == 3'd0))) begin
-              state <= ST_WAIT_DONE;
+              state <= (done_seen || done_in) ? ST_IDLE : ST_WAIT_DONE;
             end
           end
         end
