@@ -1,0 +1,410 @@
+// conv_accel_overlapped.v - Overlapped-job bonus top module (exact conv_accel port list)
+// conv_accel.v - Top Module of the 64-PE Snaked Weight-Stationary Accelerator (CMPG307)
+//
+// Port list is fixed per the project Specification. Verilog-2005 compliant.
+
+`timescale 1ns/1ps
+
+`ifdef SYNTHESIS
+  `define INPUT_HOLD_DLY1
+`endif
+`ifdef __librelane__
+  `define INPUT_HOLD_DLY1
+`endif
+
+module conv_accel (
+  input         clk,
+  input         rst_n,
+
+  input  [6:0]  cfg_image_size,
+  input  [4:0]  cfg_kernel_size,
+  input  [7:0]  cfg_scale,
+  input  [4:0]  cfg_shift,
+
+  input         start,
+  output        ready,
+  output        done,
+
+  input  [31:0] in_data,
+  input         in_valid,
+  output        in_ready,
+
+  output [31:0] out_data,
+  output        out_valid,
+  input         out_ready
+);
+
+  // 1x dlygate4sd3_1 on 60 non-reset input ports (synthesis only) to close nom_tt IO hold cleanly.
+  wire [60:0] in_raw = {
+    rst_n, cfg_image_size, cfg_kernel_size, cfg_scale, cfg_shift,
+    start, in_data, in_valid, out_ready
+  };
+  wire [60:0] in_dly;
+
+`ifdef INPUT_HOLD_DLY1
+  assign in_dly[60] = in_raw[60]; // rst_n direct (+0.41 ns removal, +9.98 ns recovery)
+  genvar gi;
+  generate
+    for (gi = 0; gi < 60; gi = gi + 1) begin : gen_in_dly1
+      (* keep = "true" *) sky130_fd_sc_hd__dlygate4sd3_1 u_d1 (.A (in_raw[gi]), .X (in_dly[gi]));
+    end
+  endgenerate
+`else
+  assign in_dly = in_raw;
+`endif
+
+  wire        rst_n_d          = in_dly[60];
+  wire [6:0]  cfg_image_size_d = in_dly[59:53];
+  wire [4:0]  cfg_kernel_size_d= in_dly[52:48];
+  wire [7:0]  cfg_scale_d      = in_dly[47:40];
+  wire [4:0]  cfg_shift_d      = in_dly[39:35];
+  wire        start_d          = in_dly[34];
+  wire [31:0] in_data_d        = in_dly[33:2];
+  wire        in_valid_d       = in_dly[1];
+  wire        out_ready_d      = in_dly[0];
+
+  wire        pack_stall;
+  wire        global_stall = pack_stall;
+  wire        en;
+  wire        job_start;
+  wire        in_job_start;
+  wire        ker_wr_ok;
+  wire        img_wr_ok;
+  wire        split_mode_load;
+  wire        split_mode_next;
+  wire        job_clear;
+
+  wire [6:0]  cfg_n_r;
+  wire [4:0]  cfg_k_r;
+  wire [7:0]  cfg_m_r;
+  wire [4:0]  cfg_s_r;
+  wire [5:0]  cfg_o_r;
+  wire [5:0]  cfg_o_ser_r;
+
+  wire        ker_done;
+  wire [6:0]  rows_written;
+  wire        input_done;
+  wire [6:0]  oldest_row_needed;
+  wire        img_p0_busy;
+  wire [5:0]  r0_row0_bus;
+  wire [4:0]  r0_cb1_safe_wcol;
+  wire [4:0]  r0_safe_wcol;
+
+  wire        ker_wr_en;
+  wire [5:0]  ker_wr_addr;
+  wire [31:0] ker_wr_data;
+  wire [3:0]  ker_wr_wmask;
+
+  wire        img_wr_en;
+  wire [7:0]  img_wr_addr;
+  wire [31:0] img_wr_data;
+  wire [3:0]  img_wr_wmask;
+
+  wire        img_rd0_en;
+  wire [7:0]  img_rd0_addr;
+  wire [31:0] img_dout0;
+  wire        img_rd1_en;
+  wire [7:0]  img_rd1_addr;
+  wire [31:0] img_dout1;
+
+  wire        ker_rd_en;
+  wire [5:0]  ker_rd_addr;
+  wire        ser_psum_rd_en;
+  wire [6:0]  ser_psum_rd_idx;
+  wire        drain_rd_en;
+  wire [7:0]  drain_rd_idx;
+  wire [31:0] b1_dout1;
+
+  wire        psum_wr_en;
+  wire [7:0]  psum_wr_idx;
+  wire [31:0] psum_wr_data;
+
+  wire        wload_start, wload_rb, wload_cb, wload_done, wload_busy, wload_early_ok;
+  wire        row_wait_stall;
+  wire        pass_start, pass_slot_ok, row0_idle, psum_rd_busy, any_row_active;
+  wire [5:0]  cmd_row0;
+  wire        cmd_has_row1, cmd_rb, cmd_cb, cmd_first_pass, cmd_swap_w;
+
+  wire        w_shift_en;
+  wire [63:0] w_load_bus;
+  wire [63:0] px_edge_bus;
+  wire        sa_valid_in, sa_swap_in;
+  wire [23:0] sa_psum_in;
+  wire        split_mode;
+  // Duplicated local split_mode register to break cross-module fanout from u_ctrl_top
+  (* keep = "true" *) reg split_mode_out_q;
+  always @(posedge clk or negedge rst_n_d) begin
+    if (!rst_n_d)             split_mode_out_q <= 1'b1;
+    else if (split_mode_load) split_mode_out_q <= split_mode_next;
+  end
+  wire        sa_valid_out_top;
+  wire [23:0] sa_psum_out_top;
+  wire        sa_valid_out;
+  wire [23:0] sa_psum_out;
+  wire        res_b_valid_out;
+  wire [7:0]  res_b_px_out;
+  wire        res_b_last_out;
+  wire        res_b_oob_out;
+  wire        sp_px0_valid, sp_px1_valid, sp_px_last;
+  wire [7:0]  sp_px0_data, sp_px1_data;
+
+  wire        res_valid_in, res_last_in;
+  wire [23:0] res_acc_in;
+  wire        res_valid_out, res_last_out, res_oob_out;
+  wire [7:0]  res_px_out;
+
+  // Bank 1 Port 1 psum_rd mux: Row-1 drain vs non-first pass psum read
+  wire        psum_rd_en  = drain_rd_en | ser_psum_rd_en;
+  wire [7:0]  psum_rd_idx = drain_rd_en ? drain_rd_idx : {1'b0, ser_psum_rd_idx};
+
+  ctrl_top u_ctrl_top (
+    .clk               (clk),
+    .rst_n             (rst_n_d),
+    .cfg_image_size    (cfg_image_size_d),
+    .cfg_kernel_size   (cfg_kernel_size_d),
+    .cfg_scale         (cfg_scale_d),
+    .cfg_shift         (cfg_shift_d),
+    .start             (start_d),
+    .ready             (ready),
+    .global_stall      (global_stall),
+    .done_in           (done),
+    .en                (en),
+    .job_start         (job_start),
+    .in_job_start      (in_job_start),
+    .input_done        (input_done),
+    .ker_wr_ok         (ker_wr_ok),
+    .img_wr_ok         (img_wr_ok),
+    .split_mode_load   (split_mode_load),
+    .split_mode_next   (split_mode_next),
+    .job_clear         (job_clear),
+    .cfg_n_q           (cfg_n_r),
+    .cfg_k_q           (cfg_k_r),
+    .cfg_m_q           (cfg_m_r),
+    .cfg_s_q           (cfg_s_r),
+    .cfg_o_q           (cfg_o_r),
+    .cfg_o_ser_q       (cfg_o_ser_r),
+    .split_mode        (split_mode),
+    .ker_done          (ker_done),
+    .rows_written      (rows_written),
+    .oldest_row_needed (oldest_row_needed),
+    .r0_row0_in        (r0_row0_bus),
+    .r0_cb1_safe_wcol  (r0_cb1_safe_wcol),
+    .r0_safe_wcol      (r0_safe_wcol),
+    .wload_done        (wload_done),
+    .wload_busy        (wload_busy),
+    .wload_early_ok    (wload_early_ok),
+    .pass_slot_ok      (pass_slot_ok),
+    .row0_idle         (row0_idle),
+    .psum_rd_busy      (psum_rd_busy),
+    .any_row_active    (any_row_active),
+    .wload_start       (wload_start),
+    .wload_rb          (wload_rb),
+    .wload_cb          (wload_cb),
+    .pass_start        (pass_start),
+    .cmd_row0          (cmd_row0),
+    .cmd_has_row1      (cmd_has_row1),
+    .cmd_rb            (cmd_rb),
+    .cmd_cb            (cmd_cb),
+    .cmd_first_pass    (cmd_first_pass),
+    .cmd_swap_w        (cmd_swap_w),
+    .sa_valid_out      (sa_valid_out),
+    .sa_psum_out       (sa_psum_out),
+    .res_a_valid_out   (res_valid_out),
+    .res_a_px_out      (res_px_out),
+    .res_b_valid_out   (res_b_valid_out),
+    .res_b_px_out      (res_b_px_out),
+    .psum_wr_en        (psum_wr_en),
+    .psum_wr_idx       (psum_wr_idx),
+    .psum_wr_data      (psum_wr_data),
+    .drain_rd_en       (drain_rd_en),
+    .drain_rd_idx      (drain_rd_idx),
+    .b1_dout1          (b1_dout1),
+    .res_valid_in      (res_valid_in),
+    .res_acc_in        (res_acc_in),
+    .res_last_in       (res_last_in),
+    .sp_px0_valid      (sp_px0_valid),
+    .sp_px0_data       (sp_px0_data),
+    .sp_px1_valid      (sp_px1_valid),
+    .sp_px1_data       (sp_px1_data),
+    .sp_px_last        (sp_px_last)
+  );
+
+  input_aligner u_input_aligner (
+    .clk               (clk),
+    .rst_n             (rst_n_d),
+    .job_start         (in_job_start),
+    .cfg_n             (cfg_image_size_d),
+    .cfg_k             (cfg_kernel_size_d),
+    .in_data           (in_data_d),
+    .in_valid          (in_valid_d),
+    .in_ready          (in_ready),
+    .oldest_row_needed (oldest_row_needed),
+    .r0_safe_wcol      (r0_safe_wcol),
+    .img_p0_busy       (img_p0_busy),
+    .ker_wr_ok         (ker_wr_ok),
+    .img_wr_ok         (img_wr_ok),
+    .ker_wr_en         (ker_wr_en),
+    .ker_wr_addr       (ker_wr_addr),
+    .ker_wr_data       (ker_wr_data),
+    .ker_wr_wmask      (ker_wr_wmask),
+    .img_wr_en         (img_wr_en),
+    .img_wr_addr       (img_wr_addr),
+    .img_wr_data       (img_wr_data),
+    .img_wr_wmask      (img_wr_wmask),
+    .ker_done          (ker_done),
+    .rows_written      (rows_written),
+    .input_done        (input_done)
+  );
+
+  sram_subsystem u_sram_subsystem (
+    .clk          (clk),
+    .rst_n        (rst_n_d),
+    .en           (en),
+    .job_clear    (job_clear),
+    .img_wr_en    (img_wr_en),
+    .img_wr_addr  (img_wr_addr),
+    .img_wr_data  (img_wr_data),
+    .img_wr_wmask (img_wr_wmask),
+    .img_rd0_en   (img_rd0_en),
+    .img_rd0_addr (img_rd0_addr),
+    .img_dout0    (img_dout0),
+    .img_rd1_en   (img_rd1_en),
+    .img_rd1_addr (img_rd1_addr),
+    .img_dout1    (img_dout1),
+    .ker_wr_en    (ker_wr_en),
+    .ker_wr_addr  (ker_wr_addr),
+    .ker_wr_data  (ker_wr_data),
+    .ker_wr_wmask (ker_wr_wmask),
+    .psum_wr_en   (psum_wr_en),
+    .psum_wr_idx  (psum_wr_idx),
+    .psum_wr_data (psum_wr_data),
+    .ker_rd_en    (ker_rd_en),
+    .ker_rd_addr  (ker_rd_addr),
+    .psum_rd_en   (psum_rd_en),
+    .psum_rd_idx  (psum_rd_idx),
+    .b1_dout1     (b1_dout1)
+  );
+
+  pixel_serializer u_pixel_serializer (
+    .clk            (clk),
+    .rst_n          (rst_n_d),
+    .en             (en),
+    .job_clear      (job_clear),
+    .cfg_n          (cfg_n_r),
+    .cfg_k          (cfg_k_r),
+    .cfg_o          (cfg_o_ser_r),
+    .wload_start    (wload_start),
+    .wload_rb       (wload_rb),
+    .wload_cb       (wload_cb),
+    .wload_done     (wload_done),
+    .wload_busy     (wload_busy),
+    .wload_early_ok (wload_early_ok),
+    .rows_written   (rows_written),
+    .img_wr_en      (img_wr_en),
+    .row_wait_stall (row_wait_stall),
+    .pass_start     (pass_start),
+    .cmd_row0       (cmd_row0),
+    .cmd_has_row1   (cmd_has_row1),
+    .cmd_rb         (cmd_rb),
+    .cmd_cb         (cmd_cb),
+    .cmd_first_pass (cmd_first_pass),
+    .cmd_swap_w     (cmd_swap_w),
+    .pass_slot_ok   (pass_slot_ok),
+    .row0_idle      (row0_idle),
+    .psum_rd_busy   (psum_rd_busy),
+    .any_row_active (any_row_active),
+    .img_p0_busy    (img_p0_busy),
+    .r0_row0_out    (r0_row0_bus),
+    .r0_cb1_safe_wcol (r0_cb1_safe_wcol),
+    .img_rd0_en     (img_rd0_en),
+    .img_rd0_addr   (img_rd0_addr),
+    .img_dout0      (img_dout0),
+    .img_rd1_en     (img_rd1_en),
+    .img_rd1_addr   (img_rd1_addr),
+    .img_dout1      (img_dout1),
+    .ker_rd_en      (ker_rd_en),
+    .ker_rd_addr    (ker_rd_addr),
+    .psum_rd_en     (ser_psum_rd_en),
+    .psum_rd_idx    (ser_psum_rd_idx),
+    .b1_dout1       (b1_dout1),
+    .w_shift_en     (w_shift_en),
+    .w_load_bus     (w_load_bus),
+    .px_edge_bus    (px_edge_bus),
+    .sa_valid_in    (sa_valid_in),
+    .sa_swap_in     (sa_swap_in),
+    .sa_psum_in     (sa_psum_in)
+  );
+
+  systolic_array u_systolic_array (
+    .clk         (clk),
+    .rst_n       (rst_n_d),
+    .en          (en),
+    .job_clear   (job_clear),
+    .w_shift_en  (w_shift_en),
+    .w_load_bus  (w_load_bus),
+    .px_edge_bus   (px_edge_bus),
+    .split_mode    (split_mode_out_q),
+    .valid_in      (sa_valid_in),
+    .swap_in     (sa_swap_in),
+    .psum_in     (sa_psum_in),
+    .valid_out_top (sa_valid_out_top),
+    .psum_out_top  (sa_psum_out_top),
+    .valid_out     (sa_valid_out),
+    .psum_out      (sa_psum_out)
+  );
+
+  // Primary 3-stage rescaler (top half in split_mode; full stream otherwise)
+  output_rescaler u_rescaler_a (
+    .clk           (clk),
+    .rst_n         (rst_n_d),
+    .en            (en),
+    .job_clear     (job_clear),
+    .valid_in      (split_mode_out_q ? sa_valid_out_top : res_valid_in),
+    .acc_in        (split_mode_out_q ? sa_psum_out_top  : res_acc_in),
+    .cfg_m         (cfg_m_r),
+    .cfg_s         (cfg_s_r),
+    .last_in       (split_mode_out_q ? 1'b0             : res_last_in),
+    .col_valid_in  (1'b1),
+    .valid_out     (res_valid_out),
+    .px_out        (res_px_out),
+    .last_out      (res_last_out),
+    .col_valid_out (res_oob_out)
+  );
+
+  // Secondary 3-stage rescaler (active only in split_mode for bottom half)
+  output_rescaler u_rescaler_b (
+    .clk           (clk),
+    .rst_n         (rst_n_d),
+    .en            (en),
+    .job_clear     (job_clear),
+    .valid_in      (split_mode_out_q ? sa_valid_out : 1'b0),
+    .acc_in        (sa_psum_out),
+    .cfg_m         (cfg_m_r),
+    .cfg_s         (cfg_s_r),
+    .last_in       (1'b0),
+    .col_valid_in  (1'b1),
+    .valid_out     (res_b_valid_out),
+    .px_out        (res_b_px_out),
+    .last_out      (res_b_last_out),
+    .col_valid_out (res_b_oob_out)
+  );
+
+  output_packer u_output_packer (
+    .clk          (clk),
+    .rst_n        (rst_n_d),
+    .px0_valid    (split_mode_out_q ? sp_px0_valid   : res_valid_out),
+    .px0_in       (split_mode_out_q ? sp_px0_data    : res_px_out),
+    .px0_oob_ok   (split_mode_out_q ? 1'b1           : res_oob_out),
+    .px1_valid    (split_mode_out_q ? sp_px1_valid   : 1'b0),
+    .px1_in       (split_mode_out_q ? sp_px1_data    : 8'd0),
+    .px1_oob_ok   (split_mode_out_q ? 1'b1           : 1'b0),
+    .px_last      (split_mode_out_q ? sp_px_last     : res_last_out),
+    .out_ready    (out_ready_d),
+    .out_data     (out_data),
+    .out_valid    (out_valid),
+    .done         (done),
+    .global_stall (pack_stall)
+  );
+
+endmodule
+`undef INPUT_HOLD_DLY1
