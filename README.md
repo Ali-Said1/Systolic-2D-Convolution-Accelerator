@@ -12,7 +12,7 @@
 [![Python](https://img.shields.io/badge/Gold%20Model-Python%203-3776AB?style=for-the-badge&logo=python&logoColor=white)](#custom-tests--waveforms)
 [![KLayout](https://img.shields.io/badge/Signoff-KLayout%20%7C%20Magic%20%7C%20LVS-059669?style=for-the-badge&logo=checkmarx&logoColor=white)](#physical-signoff--ppa)
 
-*CMPG307 VLSI Course Project (Fall 2026) — Best Project across the CMP28 VLSI Class*
+_CMPG307 VLSI Course Project (Fall 2026) — CMP28 VLSI Class Course Project_
 
 **[Launch Interactive Cycle Simulator (`docs/systolic_sim.html`)](docs/systolic_sim.html)** · **[Full Design Report](docs/design.md)** · **[Base Metrics](final/metrics.json)** · **[Bonus Metrics](final_overlapped/metrics.json)**
 
@@ -105,6 +105,7 @@ flowchart TB
 ```
 
 Inside each `pe.v` (`66 FFs`):
+
 - **Stage 1 (Cycle `t`):** `prod_q <= px_in * (swap_in ? w_shadow : w_reg)` and `px_out <= px_in`.
 - **Stage 2 (Cycle `t+1`):** `psum_out <= psum_in + {8'd0, prod_q}`, `valid_out <= valid_in`, `swap_out <= swap_in`.
 
@@ -126,14 +127,14 @@ flowchart LR
 
 ## Specifications
 
-| Parameter / Interface | Specification |
-|---|---|
-| **Image Size (`cfg_image_size`, `N`)** | `16` to `64` (8-bit unsigned pixels, packed 4/word LSB-first) |
-| **Kernel Size (`cfg_kernel_size`, `K`)** | `2` to `16` (8-bit unsigned weights, non-flipped 2D convolution) |
+| Parameter / Interface                                   | Specification                                                                |
+| ------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| **Image Size (`cfg_image_size`, `N`)**                  | `16` to `64` (8-bit unsigned pixels, packed 4/word LSB-first)                |
+| **Kernel Size (`cfg_kernel_size`, `K`)**                | `2` to `16` (8-bit unsigned weights, non-flipped 2D convolution)             |
 | **Output Rescaling (`cfg_scale` `M`, `cfg_shift` `s`)** | `out = min(round(acc * M / 2^s), 255)` with round-half-up & 24-bit exact MAC |
-| **Block Handshake** | `start` / `ready` / `done` (back-to-back jobs without reset) |
-| **Streaming Interfaces** | AXI4-Stream-style `in_valid` / `in_ready` & `out_valid` / `out_ready` |
-| **Target Technology** | SkyWater `sky130A` (`sky130_fd_sc_hd` + `sky130_sram_1kbyte_1rw1r_32x256_8`) |
+| **Block Handshake**                                     | `start` / `ready` / `done` (back-to-back jobs without reset)                 |
+| **Streaming Interfaces**                                | AXI4-Stream-style `in_valid` / `in_ready` & `out_valid` / `out_ready`        |
+| **Target Technology**                                   | SkyWater `sky130A` (`sky130_fd_sc_hd` + `sky130_sram_1kbyte_1rw1r_32x256_8`) |
 
 ---
 
@@ -141,24 +142,24 @@ flowchart LR
 
 Evaluated at the grading corner (`nom_tt_025C_1v80`) on `p6` (`N=64, K=3` + `N=64, K=16`):
 
-| Metric | Spec §12 Ref | Base (`ws_base_2sram`) | Bonus (`ws_overlapped_4sram`) |
-|---|---:|---:|---:|
-| **Effective Period (`T_eff`)** | — | `9.0619 ns` (`110.4 MHz`) | **`8.4143 ns`** (`118.8 MHz`) |
-| **Setup / Hold Slack (`nom_tt`)** | `>= 0` | `+4.4381 ns` / `+0.3352 ns` | **`+4.0857 ns` / `+0.4508 ns`** |
-| **6-Corner TT+FF Violations** | `0` | `0` setup / `0` hold | **`0` setup / `0` hold** |
-| **SRAM Macros (Limit: 8 KB)** | — | `2 × 1 KB` (`2 KB`) | `4 × 1 KB` (`4 KB`) |
-| **Total Area (Stdcell + Macro)** | `0.95 mm²` | **`0.9732 mm²`** (`1.02×`) | `1.3884 mm²` |
-| **`p6` Cycle Count** | — | `14,337` | **`13,732`** (`-606 cyc`) |
-| **`p6` Execution Time** | `0.80 ms` | `0.1299 ms` (**6.2× faster**) | **`0.1155 ms`** (**6.9× faster**) |
-| **Total Power (`max_ff` / `nom_tt`)** | — | `12.395 mW` / `10.903 mW` | **`10.699 mW` / `9.039 mW`** |
-| **`p6` Energy (`max_ff` / `nom_tt`)** | `12.0 µJ` | `1.610 µJ` (**7.5× lower**) | **`1.236 µJ` / `1.044 µJ`** |
-| **DRC / LVS / XOR / Antenna** | `0` | **`0/0/0/0/0/0/0`** | **`0/0/0/0/0/0/0`** |
+| Metric                                | Spec §12 Ref |        Base (`ws_base_2sram`) |     Bonus (`ws_overlapped_4sram`) |
+| ------------------------------------- | -----------: | ----------------------------: | --------------------------------: |
+| **Effective Period (`T_eff`)**        |            — |     `9.0619 ns` (`110.4 MHz`) |     **`8.4143 ns`** (`118.8 MHz`) |
+| **Setup / Hold Slack (`nom_tt`)**     |       `>= 0` |   `+4.4381 ns` / `+0.3352 ns` |   **`+4.0857 ns` / `+0.4508 ns`** |
+| **6-Corner TT+FF Violations**         |          `0` |          `0` setup / `0` hold |          **`0` setup / `0` hold** |
+| **SRAM Macros (Limit: 8 KB)**         |            — |           `2 × 1 KB` (`2 KB`) |               `4 × 1 KB` (`4 KB`) |
+| **Total Area (Stdcell + Macro)**      |   `0.95 mm²` |    **`0.9732 mm²`** (`1.02×`) |                      `1.3884 mm²` |
+| **`p6` Cycle Count**                  |            — |                      `14,337` |         **`13,732`** (`-606 cyc`) |
+| **`p6` Execution Time**               |    `0.80 ms` | `0.1299 ms` (**6.2× faster**) | **`0.1155 ms`** (**6.9× faster**) |
+| **Total Power (`max_ff` / `nom_tt`)** |            — |     `12.395 mW` / `10.903 mW` |      **`10.699 mW` / `9.039 mW`** |
+| **`p6` Energy (`max_ff` / `nom_tt`)** |    `12.0 µJ` |   `1.610 µJ` (**7.5× lower**) |       **`1.236 µJ` / `1.044 µJ`** |
+| **DRC / LVS / XOR / Antenna**         |          `0` |           **`0/0/0/0/0/0/0`** |               **`0/0/0/0/0/0/0`** |
 
 <details>
 <summary>View Routed Die Renders (Base 2-SRAM & Bonus 4-SRAM)</summary>
 
-| Base (`1350 × 1160 µm`, 2 SRAMs) | Overlapped Bonus (`1700 × 1500 µm`, 4 SRAMs) |
-|---|---|
+| Base (`1350 × 1160 µm`, 2 SRAMs)            | Overlapped Bonus (`1700 × 1500 µm`, 4 SRAMs)            |
+| ------------------------------------------- | ------------------------------------------------------- |
 | ![Base Layout](final/render/conv_accel.png) | ![Bonus Layout](final_overlapped/render/conv_accel.png) |
 
 </details>
@@ -168,6 +169,7 @@ Evaluated at the grading corner (`nom_tt_025C_1v80`) on `p6` (`N=64, K=3` + `N=6
 ## Quick Start: Open & Run
 
 ### 1. Open the Interactive Simulator
+
 ```bash
 # macOS
 open docs/systolic_sim.html
@@ -176,7 +178,9 @@ xdg-open docs/systolic_sim.html
 ```
 
 ### 2. Prerequisites & PDK Paths
+
 Requires `iverilog` (Icarus Verilog), `python3`, `gtkwave` (optional), and the `sky130A` PDK:
+
 ```bash
 PDK=$(ls -d ~/.ciel/ciel/sky130/versions/*/sky130A | head -1)
 MACROS="$PDK/libs.ref/sky130_sram_macros/verilog/*.v"
@@ -184,6 +188,7 @@ CELLS="$PDK/libs.ref/sky130_fd_sc_hd/verilog"
 ```
 
 ### 3. RTL Simulation (`38/38` Suites Passing)
+
 ```bash
 # Base (2-SRAM)
 iverilog -g2005 -Wall -s tb_conv_accel -o sim.vvp -c rtl/files.f tb/tb_conv_accel.v $MACROS
@@ -197,6 +202,7 @@ python3 scripts/check.py tests/public tests/hidden
 ```
 
 ### 4. Gate-Level Simulation (`33/33` Base, `36/36` Bonus)
+
 ```bash
 # Automated GLS runner (auto-detects PDK & patches OpenRAM behavioral model)
 bash scripts/gls.sh final/nl/conv_accel.nl.v
@@ -204,6 +210,7 @@ bash scripts/gls.sh final_overlapped/nl/conv_accel.nl.v
 ```
 
 ### 5. Custom Tests & Waveforms
+
 ```bash
 # Generate a custom randomized + stalled test using the Python gold model
 python3 model/gold.py make tests/mine/t1 --job N=24,K=7,M=200,s=14,data=ramp --stall-in 30,4 --stall-out 50,8 --seed 5
@@ -213,6 +220,7 @@ gtkwave tb_conv_accel.vcd
 ```
 
 ### 6. Run RTL-to-GDS (LibreLane 3.0.14)
+
 ```bash
 librelane config/config.json              # Base (ws_base_2sram)
 librelane config/config_overlapped.json   # Bonus (ws_overlapped_4sram)
@@ -240,19 +248,19 @@ scripts/             check.py, gls.sh, and LibreLane sweep scripts
 
 ## References
 
-| # | Source | Role in Design |
-|---|---|---|
-| **S1** | V. Dumoulin & F. Visin, *"A guide to convolution arithmetic for deep learning,"* 2016 ([arXiv:1603.07285](https://arxiv.org/abs/1603.07285)) | Output dimensions, MAC counts, tiling halo, non-flipped kernel convention |
-| **S2** | N. P. Jouppi et al., *"In-Datacenter Performance Analysis of a Tensor Processing Unit,"* ISCA 2017 ([arXiv:1704.04760](https://arxiv.org/abs/1704.04760)) | Weight-stationary 8-bit systolic MAC array architecture |
-| **S3** | H. Genc et al., *"Gemmini: Enabling Systematic Deep-Learning Architecture Evaluation,"* DAC 2021 ([arXiv:1911.09925](https://arxiv.org/abs/1911.09925)) | WS vs. OS dataflow trade-offs and neighbour-only PE arrays |
-| **S4** | B. Jacob et al., *"Quantization and Training of Neural Networks for Integer-Arithmetic-Only Inference,"* CVPR 2018 ([arXiv:1712.05877](https://arxiv.org/abs/1712.05877)) | Integer rescaling `min(round(acc * M / 2^s), 255)`, round-half-up, saturation |
-| **S5** | H. T. Kung, *"Why Systolic Architectures?,"* IEEE Computer, vol. 15, no. 1, 1982 | Systolic rules: identical cells, nearest-neighbour links, one hop/cycle |
-| **S6** | Y.-H. Chen, J. Emer, V. Sze, *"Eyeriss: A Spatial Architecture for Energy-Efficient Dataflow,"* ISCA 2016 | Spatial CNN dataflows and data-reuse analysis |
-| **S7** | Arm, *AMBA AXI4-Stream Protocol Specification* (IHI 0051), §2 ([Docs](https://developer.arm.com/documentation/ihi0051/latest)) | `valid`/`ready` streaming handshake semantics |
-| **S8** | AMD, *Vitis HLS User Guide* (UG1399) ([Docs](https://docs.amd.com/r/2022.2-English/ug1399-vitis-hls/Block-Level-Control-Protocols)) | `start`/`ready`/`done` block-level job handshake |
-| **S9** | VLSIDA/OpenRAM PR #306 ([GitHub](https://github.com/VLSIDA/OpenRAM/pull/306)) | SRAM `.lib` `max_transition` fix (`0.04 → 0.5 ns`) resolving `RSZ-0090` |
-| **S10** | VLSIDA/sky130_sram_macros Issue #4 ([GitHub](https://github.com/VLSIDA/sky130_sram_macros/issues/4)) | `max_transition` limits on sky130 SRAM `addr`/`wmask` pins |
-| **S11** | LibreLane 3.0.14 Documentation ([Using Macros](https://github.com/librelane/librelane/blob/3.0.14/docs/source/usage/using_macros.md)) | Hard macro integration (`LEF`, `GDS`, `.lib`, PDN power connections) |
+| #       | Source                                                                                                                                                                    | Role in Design                                                                |
+| ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| **S1**  | V. Dumoulin & F. Visin, _"A guide to convolution arithmetic for deep learning,"_ 2016 ([arXiv:1603.07285](https://arxiv.org/abs/1603.07285))                              | Output dimensions, MAC counts, tiling halo, non-flipped kernel convention     |
+| **S2**  | N. P. Jouppi et al., _"In-Datacenter Performance Analysis of a Tensor Processing Unit,"_ ISCA 2017 ([arXiv:1704.04760](https://arxiv.org/abs/1704.04760))                 | Weight-stationary 8-bit systolic MAC array architecture                       |
+| **S3**  | H. Genc et al., _"Gemmini: Enabling Systematic Deep-Learning Architecture Evaluation,"_ DAC 2021 ([arXiv:1911.09925](https://arxiv.org/abs/1911.09925))                   | WS vs. OS dataflow trade-offs and neighbour-only PE arrays                    |
+| **S4**  | B. Jacob et al., _"Quantization and Training of Neural Networks for Integer-Arithmetic-Only Inference,"_ CVPR 2018 ([arXiv:1712.05877](https://arxiv.org/abs/1712.05877)) | Integer rescaling `min(round(acc * M / 2^s), 255)`, round-half-up, saturation |
+| **S5**  | H. T. Kung, _"Why Systolic Architectures?,"_ IEEE Computer, vol. 15, no. 1, 1982                                                                                          | Systolic rules: identical cells, nearest-neighbour links, one hop/cycle       |
+| **S6**  | Y.-H. Chen, J. Emer, V. Sze, _"Eyeriss: A Spatial Architecture for Energy-Efficient Dataflow,"_ ISCA 2016                                                                 | Spatial CNN dataflows and data-reuse analysis                                 |
+| **S7**  | Arm, _AMBA AXI4-Stream Protocol Specification_ (IHI 0051), §2 ([Docs](https://developer.arm.com/documentation/ihi0051/latest))                                            | `valid`/`ready` streaming handshake semantics                                 |
+| **S8**  | AMD, _Vitis HLS User Guide_ (UG1399) ([Docs](https://docs.amd.com/r/2022.2-English/ug1399-vitis-hls/Block-Level-Control-Protocols))                                       | `start`/`ready`/`done` block-level job handshake                              |
+| **S9**  | VLSIDA/OpenRAM PR #306 ([GitHub](https://github.com/VLSIDA/OpenRAM/pull/306))                                                                                             | SRAM `.lib` `max_transition` fix (`0.04 → 0.5 ns`) resolving `RSZ-0090`       |
+| **S10** | VLSIDA/sky130_sram_macros Issue #4 ([GitHub](https://github.com/VLSIDA/sky130_sram_macros/issues/4))                                                                      | `max_transition` limits on sky130 SRAM `addr`/`wmask` pins                    |
+| **S11** | LibreLane 3.0.14 Documentation ([Using Macros](https://github.com/librelane/librelane/blob/3.0.14/docs/source/usage/using_macros.md))                                     | Hard macro integration (`LEF`, `GDS`, `.lib`, PDN power connections)          |
 
 ---
 
