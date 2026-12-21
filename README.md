@@ -4,13 +4,15 @@
 
 **64-PE Snaked Weight-Stationary RTL-to-GDS Accelerator on Sky130A**
 
-[![Verilog-2005](https://img.shields.io/badge/HDL-Verilog--2005-1572B6?style=for-the-badge&logo=verilog&logoColor=white)](#architecture-at-a-glance)
-[![Sky130A](https://img.shields.io/badge/PDK-SkyWater%20sky130A-0F766E?style=for-the-badge&logo=raspberrypi&logoColor=white)](#physical-signoff--ppa)
-[![LibreLane](https://img.shields.io/badge/ASIC%20Flow-LibreLane%203.0.14-2563EB?style=for-the-badge&logo=chipotle&logoColor=white)](#run-rtl-to-gds-librelane)
-[![Icarus Verilog](https://img.shields.io/badge/Sim-Icarus%20Verilog-4B5563?style=for-the-badge&logo=gnu&logoColor=white)](#quick-start-open--run)
-[![OpenRAM](https://img.shields.io/badge/Memory-OpenRAM%201KB%20SRAM-D97706?style=for-the-badge&logo=databricks&logoColor=white)](#memory-hierarchy)
-[![Python](https://img.shields.io/badge/Gold%20Model-Python%203-3776AB?style=for-the-badge&logo=python&logoColor=white)](#custom-tests--waveforms)
-[![KLayout](https://img.shields.io/badge/Signoff-KLayout%20%7C%20Magic%20%7C%20LVS-059669?style=for-the-badge&logo=checkmarx&logoColor=white)](#physical-signoff--ppa)
+[![Live Simulator](https://img.shields.io/badge/▶%20Live%20Simulator-Interactive-0F766E?style=flat-square)](https://htmlpreview.github.io/?https://github.com/Ali-Said1/Systolic-2D-Convolution-Accelerator/blob/main/docs/systolic_sim.html)
+[![Verilog-2005](https://img.shields.io/badge/HDL-Verilog--2005-1572B6?style=flat-square&logo=verilog&logoColor=white)](#architecture-at-a-glance)
+[![AXI4-Stream](https://img.shields.io/badge/Interface-AXI4--Stream-7C3AED?style=flat-square&logo=arm&logoColor=white)](#specifications)
+[![Sky130A](https://img.shields.io/badge/PDK-SkyWater%20sky130A-0F766E?style=flat-square&logo=raspberrypi&logoColor=white)](#physical-signoff--ppa)
+[![LibreLane](https://img.shields.io/badge/ASIC%20Flow-LibreLane%203.0.14-2563EB?style=flat-square&logo=chipotle&logoColor=white)](#run-rtl-to-gds-librelane)
+[![Icarus Verilog](https://img.shields.io/badge/Sim-Icarus%20Verilog-4B5563?style=flat-square&logo=gnu&logoColor=white)](#quick-start-open--run)
+[![OpenRAM](https://img.shields.io/badge/Memory-OpenRAM%201KB%20SRAM-D97706?style=flat-square&logo=databricks&logoColor=white)](#memory-hierarchy)
+[![Python](https://img.shields.io/badge/Gold%20Model-Python%203-3776AB?style=flat-square&logo=python&logoColor=white)](#custom-tests--waveforms)
+[![KLayout](https://img.shields.io/badge/Signoff-KLayout%20%7C%20Magic%20%7C%20LVS-059669?style=flat-square&logo=checkmarx&logoColor=white)](#physical-signoff--ppa)
 
 _CMPG307 VLSI Course Project (Fall 2026) — CMP28 VLSI Class Course Project_
 
@@ -36,7 +38,7 @@ Most systolic arrays stall on weight reloads, duplicate image fetches, or burn p
 
 ## Interactive Cycle & Mode Simulator
 
-[![Open Live Simulator](https://img.shields.io/badge/▶%20Launch%20Live%20Simulator-systolic__sim.html-0F766E?style=for-the-badge)](https://htmlpreview.github.io/?https://github.com/Ali-Said1/Systolic-2D-Convolution-Accelerator/blob/main/docs/systolic_sim.html)
+[![Open Live Simulator](https://img.shields.io/badge/▶%20Launch%20Live%20Simulator-systolic__sim.html-0F766E?style=flat-square)](https://htmlpreview.github.io/?https://github.com/Ali-Said1/Systolic-2D-Convolution-Accelerator/blob/main/docs/systolic_sim.html)
 
 Open [`docs/systolic_sim.html`](docs/systolic_sim.html) in any browser (or launch it directly above) for a live, cycle-accurate visualization of the 8×8 array:
 

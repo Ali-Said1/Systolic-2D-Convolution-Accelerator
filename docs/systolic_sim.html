@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Systolic 2D Convolution Accelerator — Cycle Simulator</title>
+  <title>Systolic 2D Convolution Accelerator — Under-the-Hood Cycle Simulator</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
@@ -23,6 +23,9 @@
       --amber: #D97706;
       --amber-soft: #FFFBEB;
       --amber-border: #FDE68A;
+      --rose: #BE123C;
+      --rose-soft: #FFF1F2;
+      --rose-border: #FECDD3;
       --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
       --sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     }
@@ -38,12 +41,12 @@
     }
 
     .app {
-      max-width: 1320px;
+      max-width: 1380px;
       margin: 0 auto;
       padding: 20px 24px 36px;
       display: flex;
       flex-direction: column;
-      gap: 16px;
+      gap: 14px;
     }
 
     /* Header */
@@ -53,7 +56,7 @@
       align-items: center;
       justify-content: space-between;
       gap: 16px;
-      padding-bottom: 16px;
+      padding-bottom: 14px;
       border-bottom: 1px solid var(--border);
     }
 
@@ -65,9 +68,44 @@
     }
 
     .title-block p {
-      font-size: 13px;
+      font-size: 12.5px;
       color: var(--ink-muted);
       margin-top: 2px;
+    }
+
+    .rtl-strip {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      margin-top: 8px;
+    }
+
+    .rtl-chip {
+      font-family: var(--mono);
+      font-size: 10.5px;
+      padding: 2px 7px;
+      border-radius: 4px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--ink-muted);
+    }
+
+    .rtl-chip.live {
+      background: var(--teal-soft);
+      border-color: var(--teal-border);
+      color: var(--teal);
+      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .live-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--teal);
     }
 
     /* Mode Selector */
@@ -99,6 +137,54 @@
       color: var(--ink);
       box-shadow: 0 1px 2px rgba(0,0,0,0.05);
     }
+
+    /* Phase Stepper */
+    .phase-bar {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 8px;
+    }
+
+    @media (max-width: 900px) {
+      .phase-bar { grid-template-columns: repeat(2, 1fr); }
+    }
+
+    .phase-step {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 8px 10px;
+      font-size: 11.5px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      transition: border-color 150ms ease, background 150ms ease;
+    }
+
+    .phase-step .p-name {
+      font-family: var(--mono);
+      font-weight: 600;
+      font-size: 11px;
+      color: var(--ink-muted);
+    }
+
+    .phase-step .p-desc {
+      font-size: 11px;
+      color: var(--ink-faint);
+    }
+
+    .phase-step.active {
+      border-color: var(--teal);
+      background: var(--teal-soft);
+    }
+    .phase-step.active .p-name { color: var(--teal); }
+    .phase-step.active .p-desc { color: var(--ink); }
+
+    .phase-step.done {
+      border-color: var(--border-strong);
+      background: var(--surface-muted);
+    }
+    .phase-step.done .p-name { color: var(--ink); }
 
     /* Transport Bar */
     .toolbar {
@@ -156,6 +242,17 @@
     }
     .btn-amber:hover { background: #FEF3C7; }
 
+    .btn-stall {
+      background: var(--surface);
+      border-color: var(--rose-border);
+      color: var(--rose);
+    }
+    .btn-stall.active {
+      background: var(--rose);
+      border-color: var(--rose);
+      color: #FFFFFF;
+    }
+
     .speed-control {
       display: flex;
       align-items: center;
@@ -165,7 +262,7 @@
     }
 
     .speed-control input[type="range"] {
-      width: 84px;
+      width: 80px;
       accent-color: var(--teal);
       cursor: pointer;
     }
@@ -173,7 +270,7 @@
     .cycle-readout {
       display: flex;
       align-items: center;
-      gap: 16px;
+      gap: 10px;
       font-family: var(--mono);
       font-size: 12px;
       font-variant-numeric: tabular-nums;
@@ -189,18 +286,24 @@
       border-radius: 4px;
     }
 
+    .stat-pill.stalled {
+      background: var(--rose-soft);
+      border-color: var(--rose-border);
+      color: var(--rose);
+    }
+
     .stat-pill span.lbl { color: var(--ink-muted); }
     .stat-pill span.val { font-weight: 600; color: var(--ink); }
 
     /* Main Grid Layout */
     .workspace {
       display: grid;
-      grid-template-columns: 1fr 330px;
+      grid-template-columns: 1.25fr 1fr;
       gap: 16px;
       align-items: start;
     }
 
-    @media (max-width: 1020px) {
+    @media (max-width: 1080px) {
       .workspace { grid-template-columns: 1fr; }
     }
 
@@ -208,13 +311,15 @@
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: 6px;
-      padding: 16px;
+      padding: 14px 16px;
     }
 
     .panel-header {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
+      gap: 8px;
       margin-bottom: 12px;
     }
 
@@ -225,7 +330,8 @@
     }
 
     .panel-sub {
-      font-size: 12px;
+      font-family: var(--mono);
+      font-size: 11.5px;
       color: var(--ink-muted);
     }
 
@@ -233,7 +339,7 @@
     .legend {
       display: flex;
       flex-wrap: wrap;
-      gap: 14px;
+      gap: 12px;
       font-size: 11px;
       color: var(--ink-muted);
     }
@@ -251,39 +357,39 @@
       border: 1px solid var(--border-strong);
     }
 
+    .swatch.w-shift { background: var(--amber-soft); border-color: var(--amber); }
     .swatch.active-psum { background: var(--teal-soft); border-color: var(--teal); }
-    .swatch.swap-token { background: var(--amber-soft); border-color: var(--amber); }
-    .swatch.gated { background: var(--surface-muted); border-color: var(--border); opacity: 0.6; }
+    .swatch.swap-token { background: #FEF3C7; border-color: #B45309; }
+    .swatch.gated { background: var(--surface-muted); border-color: var(--border); opacity: 0.65; }
 
     /* 8x8 Array Grid */
     .array-wrapper {
       display: flex;
       flex-direction: column;
-      gap: 6px;
+      gap: 5px;
     }
 
     .col-headers {
       display: grid;
-      grid-template-columns: 78px repeat(8, 1fr) 44px;
-      gap: 6px;
+      grid-template-columns: 74px repeat(8, 1fr) 44px;
+      gap: 5px;
       font-family: var(--mono);
-      font-size: 11px;
+      font-size: 10.5px;
       color: var(--ink-muted);
       text-align: center;
     }
 
     .array-row {
       display: grid;
-      grid-template-columns: 78px repeat(8, 1fr) 44px;
-      gap: 6px;
+      grid-template-columns: 74px repeat(8, 1fr) 44px;
+      gap: 5px;
       align-items: stretch;
     }
 
     .array-row.split-divider {
-      margin-top: 8px;
-      padding-top: 8px;
+      margin-top: 6px;
+      padding-top: 6px;
       border-top: 1.5px dashed var(--teal);
-      position: relative;
     }
 
     .row-meta {
@@ -293,7 +399,7 @@
       gap: 2px;
       padding-right: 4px;
       font-family: var(--mono);
-      font-size: 11px;
+      font-size: 10.5px;
     }
 
     .row-label {
@@ -316,7 +422,7 @@
     .icg-dot.on { background: var(--teal); }
 
     .flow-dir {
-      font-size: 10px;
+      font-size: 9.5px;
       color: var(--ink-muted);
     }
 
@@ -346,23 +452,19 @@
       border: 1px solid var(--border);
       border-radius: 4px;
       background: var(--surface);
-      padding: 6px;
+      padding: 5px;
       cursor: pointer;
       display: flex;
       flex-direction: column;
       justify-content: space-between;
-      min-height: 62px;
+      min-height: 60px;
       font-family: var(--mono);
       font-variant-numeric: tabular-nums;
-      transition: border-color 120ms ease, background 120ms ease, transform 100ms ease;
-      position: relative;
+      transition: border-color 120ms ease, background 120ms ease;
       text-align: left;
     }
 
-    .pe-cell:hover {
-      border-color: var(--ink-muted);
-    }
-
+    .pe-cell:hover { border-color: var(--ink-muted); }
     .pe-cell.selected {
       border-color: var(--ink);
       box-shadow: 0 0 0 1px var(--ink);
@@ -370,32 +472,42 @@
 
     .pe-cell.row-gated {
       background: var(--surface-muted);
-      opacity: 0.65;
+      opacity: 0.62;
+    }
+
+    .pe-cell.shadow-shifting {
+      background: var(--amber-soft);
+      border-color: var(--amber-border);
+      opacity: 1;
     }
 
     .pe-cell.valid-active {
       background: var(--teal-soft);
       border-color: var(--teal-border);
+      opacity: 1;
     }
 
     .pe-cell.swap-active {
-      background: var(--amber-soft);
+      background: #FEF3C7;
       border-color: var(--amber);
+      opacity: 1;
+    }
+
+    .pe-cell.stalled {
+      border-color: var(--rose-border);
+      background: var(--rose-soft);
     }
 
     .pe-top {
       display: flex;
       justify-content: space-between;
       align-items: center;
-      font-size: 10px;
+      font-size: 9.5px;
       color: var(--ink-muted);
     }
 
     .pe-coord { font-weight: 500; }
-    .pe-w {
-      color: var(--ink);
-      font-weight: 600;
-    }
+    .pe-w { color: var(--ink); font-weight: 600; }
 
     .pe-mid {
       font-size: 11px;
@@ -407,73 +519,130 @@
     .pe-bot {
       display: flex;
       justify-content: space-between;
-      font-size: 9.5px;
+      font-size: 9px;
       color: var(--ink-muted);
     }
 
-    /* Sidebar Inspector */
+    /* Right Column: Telemetry + PE Inspector */
     .sidebar {
       display: flex;
       flex-direction: column;
-      gap: 16px;
+      gap: 14px;
     }
 
-    .kv-list {
+    .pipe-list {
       display: flex;
       flex-direction: column;
       gap: 8px;
+    }
+
+    .pipe-item {
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--border-strong);
+      border-radius: 4px;
+      padding: 8px 10px;
+      background: var(--bg);
+      transition: border-left-color 150ms ease, background 150ms ease;
+    }
+
+    .pipe-item.active {
+      border-left-color: var(--teal);
+      background: var(--surface);
+    }
+
+    .pipe-item.amber {
+      border-left-color: var(--amber);
+      background: var(--amber-soft);
+    }
+
+    .pipe-item.stalled {
+      border-left-color: var(--rose);
+      background: var(--rose-soft);
+    }
+
+    .pipe-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--ink);
+      margin-bottom: 2px;
+    }
+
+    .pipe-tag {
+      font-size: 10px;
+      font-weight: 500;
+      color: var(--ink-muted);
+    }
+
+    .pipe-body {
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--ink-muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .kv-list {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px 12px;
     }
 
     .kv-row {
       display: flex;
       justify-content: space-between;
       align-items: baseline;
-      font-size: 12px;
-      padding-bottom: 6px;
+      font-size: 11.5px;
+      padding-bottom: 5px;
       border-bottom: 1px solid var(--surface-muted);
     }
 
-    .kv-row:last-child { border-bottom: none; padding-bottom: 0; }
-
-    .kv-key { color: var(--ink-muted); font-family: var(--mono); font-size: 11.5px; }
+    .kv-key { color: var(--ink-muted); font-family: var(--mono); font-size: 11px; }
     .kv-val { color: var(--ink); font-family: var(--mono); font-weight: 600; font-variant-numeric: tabular-nums; }
+
+    .stage-grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-top: 8px;
+    }
 
     .stage-box {
       border: 1px solid var(--border);
       border-radius: 5px;
-      padding: 10px;
-      margin-top: 10px;
+      padding: 8px 10px;
       background: var(--bg);
     }
 
     .stage-label {
-      font-size: 11px;
+      font-size: 10.5px;
       font-weight: 600;
       color: var(--ink-muted);
-      margin-bottom: 4px;
+      margin-bottom: 2px;
     }
 
     .stage-eq {
       font-family: var(--mono);
-      font-size: 11.5px;
+      font-size: 11px;
       color: var(--ink);
       word-break: break-word;
     }
 
-    /* Output Stream */
     .out-stream {
       display: flex;
       flex-wrap: wrap;
-      gap: 6px;
+      gap: 5px;
       margin-top: 8px;
-      min-height: 28px;
+      min-height: 24px;
     }
 
     .out-token {
       font-family: var(--mono);
-      font-size: 11px;
+      font-size: 10.5px;
       font-variant-numeric: tabular-nums;
-      padding: 3px 7px;
+      padding: 2px 6px;
       border-radius: 4px;
       background: var(--teal-soft);
       border: 1px solid var(--teal-border);
@@ -487,12 +656,6 @@
       color: #92400E;
     }
 
-    .mode-note {
-      font-size: 12px;
-      color: var(--ink-muted);
-      line-height: 1.55;
-    }
-
     @media (prefers-reduced-motion: reduce) {
       * { transition: none !important; }
     }
@@ -502,8 +665,20 @@
   <div class="app">
     <header class="header">
       <div class="title-block">
-        <h1>8×8 Snaked Weight-Stationary Systolic Array Simulator</h1>
-        <p>Interactive cycle-by-cycle model of <code>pe.v</code>, <code>systolic_array.v</code>, and 3-mode tiling</p>
+        <h1>Systolic 2D Convolution Accelerator — Under-the-Hood Cycle Simulator</h1>
+        <p>Full lifecycle from <code>ST_KER</code> &amp; <code>ST_IMG</code> preload → North→South <code>w_shadow</code> shift → wave-pipelined <code>swap_in</code> → snaked compute &amp; stall skid</p>
+        <div class="rtl-strip">
+          <span class="rtl-chip live"><span class="live-dot"></span>LIVE RTL MODEL</span>
+          <span class="rtl-chip">pe.v</span>
+          <span class="rtl-chip">systolic_array.v</span>
+          <span class="rtl-chip">pixel_serializer.v</span>
+          <span class="rtl-chip">sram_subsystem.v</span>
+          <span class="rtl-chip">input_aligner.v</span>
+          <span class="rtl-chip">output_rescaler.v</span>
+          <span class="rtl-chip">output_packer.v</span>
+          <span class="rtl-chip">ctrl_top.v</span>
+          <span class="rtl-chip">sky130A</span>
+        </div>
       </div>
       <div class="mode-tabs" role="tablist" aria-label="Accelerator Mode">
         <button class="mode-btn active" data-mode="split" role="tab" aria-selected="true">split_mode (K=3)</button>
@@ -512,77 +687,111 @@
       </div>
     </header>
 
+    <!-- Under-the-hood Algorithm Lifecycle Strip -->
+    <div class="phase-bar" id="phase-bar">
+      <div class="phase-step active" data-phase="0">
+        <span class="p-name">1. ST_KER</span>
+        <span class="p-desc">Unpack K×K weights → Bank 1</span>
+      </div>
+      <div class="phase-step" data-phase="1">
+        <span class="p-name">2. ST_IMG + w_shift</span>
+        <span class="p-desc">16-row Bank 0 + 8-cyc N→S shadow</span>
+      </div>
+      <div class="phase-step" data-phase="2">
+        <span class="p-name">3. swap_in Wave</span>
+        <span class="p-desc">w_reg &lt;= w_shadow (0 flush cyc)</span>
+      </div>
+      <div class="phase-step" data-phase="3">
+        <span class="p-name">4. ST_RUN Snake</span>
+        <span class="p-desc">Contra-flow px + 24b psum + row ICG</span>
+      </div>
+      <div class="phase-step" data-phase="4">
+        <span class="p-name">5. Rescale &amp; Pack</span>
+        <span class="p-desc">Round-half-up + 4×8b AXI4-Stream</span>
+      </div>
+    </div>
+
+    <!-- Transport Controls -->
     <div class="toolbar">
       <div class="btn-group">
         <button class="btn btn-primary" id="btn-play">Play</button>
         <button class="btn" id="btn-step">Step (+1)</button>
-        <button class="btn" id="btn-reset">Reset</button>
-        <button class="btn" id="btn-shift">Shift Shadow Weights</button>
-        <button class="btn btn-amber" id="btn-swap">Wave Swap (swap_in)</button>
+        <button class="btn" id="btn-reset">Reset (Cycle 0)</button>
+        <button class="btn btn-amber" id="btn-shift">Preload Next w_shadow</button>
+        <button class="btn btn-amber" id="btn-swap">Fire swap_in</button>
+        <button class="btn btn-stall" id="btn-stall">Inject out_ready=0 Stall</button>
       </div>
 
       <div class="speed-control">
         <label for="speed-range">Speed</label>
         <input id="speed-range" type="range" min="1" max="8" value="3" />
-        <span id="speed-label" style="font-family:var(--mono);min-width:34px;">2.0 Hz</span>
+        <span id="speed-label" style="font-family:var(--mono);min-width:36px;">2.0 Hz</span>
       </div>
 
       <div class="cycle-readout">
         <div class="stat-pill"><span class="lbl">Cycle</span><span class="val" id="val-cycle">0</span></div>
-        <div class="stat-pill"><span class="lbl">Phase</span><span class="val" id="val-phase">Compute</span></div>
-        <div class="stat-pill"><span class="lbl">Throughput</span><span class="val" id="val-tput">2 px/cyc</span></div>
+        <div class="stat-pill" id="pill-en"><span class="lbl">en</span><span class="val" id="val-en">1</span></div>
+        <div class="stat-pill"><span class="lbl">Tput</span><span class="val" id="val-tput">2 px/cyc</span></div>
       </div>
     </div>
 
     <div class="workspace">
+      <!-- Left: 8x8 Array -->
       <section class="panel">
         <div class="panel-header">
           <div>
-            <div class="panel-title">PE Grid (Click any PE to inspect 2-stage pipeline)</div>
+            <div class="panel-title">8×8 Snaked Weight-Stationary Array (Click any PE to inspect)</div>
             <div class="panel-sub" id="grid-subtitle">Two independent 4×8 snaked chains: rows 0–3 → Rescaler A, rows 4–7 → Rescaler B</div>
           </div>
           <div class="legend">
-            <div class="legend-item"><span class="swatch active-psum"></span>valid_out</div>
+            <div class="legend-item"><span class="swatch w-shift"></span>w_shift (N→S)</div>
             <div class="legend-item"><span class="swatch swap-token"></span>swap_in</div>
-            <div class="legend-item"><span class="swatch gated"></span>row_en = 0 (ICG)</div>
+            <div class="legend-item"><span class="swatch active-psum"></span>valid_out</div>
+            <div class="legend-item"><span class="swatch gated"></span>row_en=0 (ICG)</div>
           </div>
         </div>
 
         <div class="array-wrapper" id="array-grid"></div>
       </section>
 
+      <!-- Right: Under-the-Hood Pipeline Telemetry + PE Inspector -->
       <aside class="sidebar">
         <section class="panel">
           <div class="panel-header">
+            <div class="panel-title">Under-the-Hood Pipeline &amp; SRAM Telemetry</div>
+            <div class="panel-sub" id="icg-mask">row_clk_en = 8'b00000000</div>
+          </div>
+          <div class="pipe-list" id="pipe-telemetry"></div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-header">
             <div class="panel-title" id="insp-title">PE(0, 0) Inspector</div>
-            <div class="panel-sub" id="insp-status">row_en = 1</div>
+            <div class="panel-sub" id="insp-status">row_en = 0</div>
           </div>
           <div class="kv-list">
             <div class="kv-row"><span class="kv-key">w_reg / w_shadow</span><span class="kv-val" id="insp-weights">0 / 0</span></div>
             <div class="kv-row"><span class="kv-key">px_in → px_out</span><span class="kv-val" id="insp-px">0 → 0</span></div>
-            <div class="kv-row"><span class="kv-key">prod_q (16-bit)</span><span class="kv-val" id="insp-prod">0</span></div>
-            <div class="kv-row"><span class="kv-key">psum_in → psum_out</span><span class="kv-val" id="insp-psum">0 → 0</span></div>
-            <div class="kv-row"><span class="kv-key">valid_out / swap_out</span><span class="kv-val" id="insp-flags">0 / 0</span></div>
+            <div class="kv-row"><span class="kv-key">prod_q (16b)</span><span class="kv-val" id="insp-prod">0</span></div>
+            <div class="kv-row"><span class="kv-key">psum_in → out</span><span class="kv-val" id="insp-psum">0 → 0</span></div>
           </div>
-
-          <div class="stage-box">
-            <div class="stage-label">Stage 1 (Cycle t)</div>
-            <div class="stage-eq" id="insp-stage1">prod_q &lt;= 0 * 0 = 0</div>
-          </div>
-          <div class="stage-box">
-            <div class="stage-label">Stage 2 (Cycle t+1)</div>
-            <div class="stage-eq" id="insp-stage2">psum_out &lt;= 0 + 0 = 0</div>
+          <div class="stage-grid">
+            <div class="stage-box">
+              <div class="stage-label">Stage 1 (Cycle t)</div>
+              <div class="stage-eq" id="insp-stage1">prod_q &lt;= 0 * 0</div>
+            </div>
+            <div class="stage-box">
+              <div class="stage-label">Stage 2 (Cycle t+1)</div>
+              <div class="stage-eq" id="insp-stage2">psum_out &lt;= 0 + 0</div>
+            </div>
           </div>
         </section>
 
         <section class="panel">
           <div class="panel-header">
-            <div class="panel-title">Rescaler &amp; Packer Output</div>
-            <div class="panel-sub" id="out-count">0 words</div>
+            <div class="panel-title">Rescaler &amp; Packer Output Stream</div>
+            <div class="panel-sub" id="out-count">0 px</div>
           </div>
-          <p class="mode-note" id="mode-description">
-            In split_mode (K ≤ 4), the snake breaks between row 3 and row 4. Rescaler A and Rescaler B both emit valid pixels simultaneously.
-          </p>
           <div class="out-stream" id="out-stream"></div>
         </section>
       </aside>
@@ -597,36 +806,45 @@
       const MODE_INFO = {
         split: {
           k: 3,
+          kerWords: 3,
+          imgWords: 4,
           tput: '2 px/cyc',
-          subtitle: 'Two independent 4×8 snaked chains: rows 0–3 → Rescaler A, rows 4–7 → Rescaler B',
-          desc: 'In split_mode (K ≤ 4), the snake breaks between row 3 and row 4. Rescaler A and Rescaler B both emit valid pixels simultaneously.'
+          subtitle: 'Two independent 4×8 snaked chains: rows 0–3 → Rescaler A, rows 4–7 → Rescaler B'
         },
         mid: {
           k: 5,
+          kerWords: 7,
+          imgWords: 6,
           tput: '1 px/cyc',
-          subtitle: 'Single 8×8 snaked chain (K² = 25 weights resident): PE(0,0) → PE(7,0) → Rescaler A',
-          desc: 'In mid_mode (5 ≤ K ≤ 8), all kernel weights fit in one 64-PE pass. u_rescaler_b is operand-isolated to 0.'
+          subtitle: 'Single 8×8 snaked chain (K² = 25 weights in r0..4, c0..4): PE(0,0) → PE(7,0) → Rescaler A'
         },
         multi: {
           k: 10,
+          kerWords: 25,
+          imgWords: 8,
           tput: '1 px/cyc/pass',
-          subtitle: '4-tile sequential pass (2×2 blocks): Pass 0..3 accumulate 24-bit partial sums via SRAM',
-          desc: 'In multi_blk (9 ≤ K ≤ 16), the 10×10 kernel is tiled into four 8×8 passes. Wave-pipelined swap_in loads the next tile with 0 flush cycles.'
+          subtitle: '4-tile sequential pass (2×2 blocks): Pass 0..3 accumulate 24-bit partial sums via SRAM'
         }
       };
 
       let mode = 'split';
       let cycle = 0;
       let playing = false;
+      let stalled = false;
       let timerId = null;
       let hz = 2.0;
       let selected = { r: 0, c: 0 };
-      let shiftCyclesRemaining = 0;
+
+      // Under-the-hood FSM state
+      let fsmState = 'ST_KER'; // ST_KER -> ST_IMG_SHIFT -> ST_RUN
+      let kerLoadedWords = 0;
+      let imgLoadedRows = 0;
+      let shiftStep = 0;       // 0..8 during North->South shadow shift
+      let shiftingShadow = false;
       let pendingSwap = false;
+      let runCycle = 0;
       let passIndex = 0;
       let outputs = [];
-
-      // 8x8 PE state
       let pes = [];
 
       function snakeOrder() {
@@ -643,36 +861,48 @@
 
       const SNAKE = snakeOrder();
 
+      function targetWeight(r, c, passOffset) {
+        const k = MODE_INFO[mode].k;
+        const idx = r * 8 + c + passOffset;
+        if (mode === 'split') {
+          return ((r < k || (r >= 4 && (r - 4) < k)) && c < k) ? ((idx % 5) + 1) : 0;
+        }
+        return (r < k && c < k) ? ((idx % 7) + 1) : 0;
+      }
+
       function initState() {
         cycle = 0;
-        shiftCyclesRemaining = 0;
+        stalled = false;
+        fsmState = 'ST_KER';
+        kerLoadedWords = 0;
+        imgLoadedRows = 0;
+        shiftStep = 0;
+        shiftingShadow = false;
         pendingSwap = false;
+        runCycle = 0;
         passIndex = 0;
         outputs = [];
-        pes = Array.from({ length: ROWS }, (_, r) =>
-          Array.from({ length: COLS }, (_, c) => {
-            const idx = r * 8 + c;
-            const k = MODE_INFO[mode].k;
-            const activeWeight = (mode === 'split' && r < 4 && (r * 3 + c) < 9)
-              ? ((idx % 5) + 1)
-              : (mode === 'split' && r >= 4 && ((r - 4) * 3 + c) < 9)
-              ? ((idx % 4) + 2)
-              : (idx < k * k ? ((idx % 7) + 1) : 0);
-            return {
-              w_reg: activeWeight,
-              w_shadow: ((activeWeight + 2) % 9) + 1,
-              px_in: 0,
-              px_out: 0,
-              prod_q: 0,
-              psum_in: 0,
-              psum_out: 0,
-              valid_in: 0,
-              valid_out: 0,
-              swap_in: 0,
-              swap_out: 0,
-              row_en: r === 0 || (mode === 'split' && r === 4) ? 1 : 0
-            };
-          })
+
+        const stallBtn = document.getElementById('btn-stall');
+        stallBtn.classList.remove('active');
+        stallBtn.textContent = 'Inject out_ready=0 Stall';
+
+        pes = Array.from({ length: ROWS }, () =>
+          Array.from({ length: COLS }, () => ({
+            w_reg: 0,
+            w_shadow: 0,
+            px_in: 0,
+            px_out: 0,
+            prod_q: 0,
+            psum_in: 0,
+            psum_out: 0,
+            valid_in: 0,
+            valid_out: 0,
+            swap_in: 0,
+            swap_out: 0,
+            row_en: 0,
+            shadow_just_updated: false
+          }))
         );
         render();
       }
@@ -680,40 +910,110 @@
       function stepCycle() {
         cycle += 1;
 
-        // Snapshot previous outputs for synchronous posedge update
+        // If global_stall (out_ready=0), hold all datapath & SRAM pipeline (elastic skid holds)
+        if (stalled) {
+          render();
+          return;
+        }
+
+        const info = MODE_INFO[mode];
         const prev = pes.map(row => row.map(pe => ({ ...pe })));
 
-        // Determine row clock enables (8-cycle wave offset, or all on during shift)
-        const rowEn = Array.from({ length: ROWS }, (_, r) => {
-          if (mode === 'split') {
-            const localR = r % 4;
-            return cycle >= localR * 2 ? 1 : 0;
+        // Reset visual shift highlight
+        for (let r = 0; r < ROWS; r++) {
+          for (let c = 0; c < COLS; c++) {
+            pes[r][c].shadow_just_updated = false;
           }
-          return cycle >= r * 2 ? 1 : 0;
-        });
+        }
 
-        // Shadow weight shift North -> South
-        const shifting = shiftCyclesRemaining > 0;
-        if (shifting) shiftCyclesRemaining -= 1;
+        // Phase 1: ST_KER (input_aligner -> Bank 1 addr 0..63)
+        if (fsmState === 'ST_KER') {
+          kerLoadedWords += 1;
+          if (kerLoadedWords >= Math.min(info.kerWords, 3)) {
+            fsmState = 'ST_IMG_SHIFT';
+            shiftingShadow = true;
+            shiftStep = 0;
+          }
+          render();
+          return;
+        }
 
-        // Generate incoming pixel stream at East (even rows) or West (odd rows)
-        const pxFeed = (r) => ((cycle * 3 + r * 7 + 11) % 32) + 1;
+        // Phase 2: ST_IMG + North->South Shadow Weight Shift (8 cycles)
+        if (fsmState === 'ST_IMG_SHIFT') {
+          imgLoadedRows = Math.min(16, imgLoadedRows + 2);
+          // Shift w_shadow North -> South across all 8 columns
+          for (let r = 0; r < ROWS; r++) {
+            for (let c = 0; c < COLS; c++) {
+              if (r === 0) {
+                const srcRow = 7 - shiftStep;
+                pes[0][c].w_shadow = targetWeight(srcRow, c, 0);
+              } else {
+                pes[r][c].w_shadow = prev[r - 1][c].w_shadow;
+              }
+              if (r <= shiftStep) {
+                pes[r][c].shadow_just_updated = true;
+              }
+            }
+          }
+          shiftStep += 1;
+          if (shiftStep >= 8) {
+            shiftingShadow = false;
+            shiftStep = 0;
+            fsmState = 'ST_RUN';
+            pendingSwap = false;
+            runCycle = 0;
+          }
+          render();
+          return;
+        }
 
-        // Entry tokens for snake[0] and (in split_mode) snake[32]
-        const injectSwap0 = pendingSwap ? 1 : 0;
-        const injectSwap32 = (pendingSwap && mode === 'split') ? 1 : 0;
-        if (pendingSwap) {
+        // Optional background shadow preload triggered by user during ST_RUN
+        if (shiftingShadow) {
+          for (let r = 0; r < ROWS; r++) {
+            for (let c = 0; c < COLS; c++) {
+              if (r === 0) {
+                const srcRow = 7 - shiftStep;
+                pes[0][c].w_shadow = targetWeight(srcRow, c, (passIndex + 1) * 3);
+              } else {
+                pes[r][c].w_shadow = prev[r - 1][c].w_shadow;
+              }
+              if (r <= shiftStep) pes[r][c].shadow_just_updated = true;
+            }
+          }
+          shiftStep += 1;
+          if (shiftStep >= 8) {
+            shiftingShadow = false;
+            shiftStep = 0;
+          }
+        }
+
+        // Phase 3 & 4: ST_RUN (Wave-pipelined swap_in + 8-cycle row_en wave + snaked compute)
+        runCycle += 1;
+        imgLoadedRows = Math.min(16, imgLoadedRows + 1);
+
+        // Exact 8-cycle per-row wave offset matching row_en_sr[55:0]
+        const rowEn = Array.from({ length: ROWS }, (_, r) => (runCycle >= r * 8 + 1 ? 1 : 0));
+
+        const k = info.k;
+        const pxFeed = (r) => {
+          const rowActive = mode === 'split' ? (r < k || (r >= 4 && (r - 4) < k)) : (r < k);
+          return rowActive ? (((runCycle * 3 + r * 7 + 11) % 32) + 1) : 0;
+        };
+
+        // Match pixel_serializer.v: px enters row 0 at runCycle=1, reaches PE(0,0) at runCycle=8,
+        // swap_in pulses 1 cycle ahead (runCycle=8), valid_in starts at runCycle=9!
+        const injectSwap0 = (runCycle === 8 || pendingSwap) ? 1 : 0;
+        const injectValid0 = (runCycle >= 9) ? 1 : 0;
+        if (pendingSwap || runCycle === 8) {
           pendingSwap = false;
           passIndex = (passIndex + 1) % 4;
         }
 
-        // Compute combinational inputs and latch next state
         for (let i = 0; i < SNAKE.length; i++) {
           const { r, c } = SNAKE[i];
           const p = pes[r][c];
           p.row_en = rowEn[r];
 
-          // Horizontal pixel input (contra-flow)
           let pxIn = 0;
           if (r % 2 === 0) {
             pxIn = (c === COLS - 1) ? pxFeed(r) : prev[r][c + 1].px_out;
@@ -721,30 +1021,20 @@
             pxIn = (c === 0) ? pxFeed(r) : prev[r][c - 1].px_out;
           }
 
-          // Snake psum / valid / swap input
           let psumIn = 0;
           let validIn = 0;
           let swapIn = 0;
 
           if (i === 0) {
-            psumIn = (mode === 'multi' && passIndex > 0) ? (cycle * 13) % 200 : 0;
-            validIn = 1;
+            psumIn = (mode === 'multi' && passIndex > 1) ? (runCycle * 13) % 200 : 0;
+            validIn = injectValid0;
             swapIn = injectSwap0;
-          } else if (i === 32 && mode === 'split') {
-            psumIn = 0;
-            validIn = 1;
-            swapIn = injectSwap32;
           } else {
             const prevCoord = SNAKE[i - 1];
             const prevPe = prev[prevCoord.r][prevCoord.c];
-            psumIn = prevPe.psum_out;
+            psumIn = (i === 32 && mode === 'split') ? 0 : prevPe.psum_out;
             validIn = prevPe.valid_out;
             swapIn = prevPe.swap_out;
-          }
-
-          // Shadow shift North -> South
-          if (shifting) {
-            p.w_shadow = (r === 0) ? ((cycle + c * 3) % 9) + 1 : prev[r - 1][c].w_shadow;
           }
 
           p.px_in = pxIn;
@@ -752,7 +1042,6 @@
           p.valid_in = validIn;
           p.swap_in = swapIn;
 
-          // Stage 1 & Stage 2 update when row_en == 1
           if (p.row_en) {
             const wUse = swapIn ? prev[r][c].w_shadow : prev[r][c].w_reg;
             p.px_out = pxIn;
@@ -766,7 +1055,7 @@
           }
         }
 
-        // Capture outputs from exits
+        // Capture outputs from exits -> Rescaler A & B -> Output Packer
         if (mode === 'split') {
           if (pes[3][0].valid_out) {
             outputs.push({ port: 'A', val: Math.min(255, Math.round(pes[3][0].psum_out / 16)) });
@@ -779,7 +1068,7 @@
             outputs.push({ port: 'A', val: Math.min(255, Math.round(pes[7][0].psum_out / 32)) });
           }
         }
-        if (outputs.length > 18) outputs = outputs.slice(-18);
+        if (outputs.length > 16) outputs = outputs.slice(-16);
 
         render();
       }
@@ -787,18 +1076,35 @@
       function render() {
         const info = MODE_INFO[mode];
         document.getElementById('grid-subtitle').textContent = info.subtitle;
-        document.getElementById('mode-description').textContent = info.desc;
         document.getElementById('val-cycle').textContent = cycle;
         document.getElementById('val-tput').textContent = info.tput;
-        document.getElementById('val-phase').textContent =
-          shiftCyclesRemaining > 0 ? 'w_shift (' + shiftCyclesRemaining + ')' :
-          pendingSwap ? 'swap_armed' :
-          (mode === 'multi' ? 'Tile ' + passIndex + '/3' : 'Compute');
 
+        const pillEn = document.getElementById('pill-en');
+        document.getElementById('val-en').textContent = stalled ? '0 (STALL)' : '1';
+        pillEn.classList.toggle('stalled', stalled);
+
+        // Update 5-stage Phase Bar
+        let activePhaseIdx = 0;
+        if (fsmState === 'ST_KER') activePhaseIdx = 0;
+        else if (fsmState === 'ST_IMG_SHIFT') activePhaseIdx = 1;
+        else if (pes.some(row => row.some(p => p.swap_in || p.swap_out))) activePhaseIdx = 2;
+        else if (outputs.length > 0) activePhaseIdx = 4;
+        else activePhaseIdx = 3;
+
+        document.querySelectorAll('.phase-step').forEach((el, idx) => {
+          el.classList.remove('active', 'done');
+          if (idx === activePhaseIdx) el.classList.add('active');
+          else if (idx < activePhaseIdx) el.classList.add('done');
+        });
+
+        // Row ICG mask string
+        const icgBits = pes.map(row => row[0].row_en).reverse().join('');
+        document.getElementById('icg-mask').textContent = `row_clk_en = 8'b${icgBits}`;
+
+        // Render 8x8 Grid
         const grid = document.getElementById('array-grid');
         grid.innerHTML = '';
 
-        // Column header
         const colHdr = document.createElement('div');
         colHdr.className = 'col-headers';
         colHdr.innerHTML = '<span>Row / ICG</span>' +
@@ -816,7 +1122,7 @@
           const rowActive = pes[r][0].row_en === 1;
           meta.innerHTML = `
             <div class="row-label">
-              <span class="icg-dot ${rowActive ? 'on' : ''}" title="row_clk_en[${r}]"></span>
+              <span class="icg-dot ${rowActive ? 'on' : ''}"></span>
               r${r} ${isEven ? '→' : '←'}
             </div>
             <div class="flow-dir">px ${isEven ? 'E→W' : 'W→E'}</div>
@@ -828,9 +1134,11 @@
             const btn = document.createElement('button');
             btn.type = 'button';
             btn.className = 'pe-cell';
-            if (!p.row_en) btn.classList.add('row-gated');
-            if (p.valid_out) btn.classList.add('valid-active');
-            if (p.swap_in || p.swap_out) btn.classList.add('swap-active');
+            if (stalled) btn.classList.add('stalled');
+            else if (p.swap_in || p.swap_out) btn.classList.add('swap-active');
+            else if (p.shadow_just_updated) btn.classList.add('shadow-shifting');
+            else if (p.valid_out) btn.classList.add('valid-active');
+            else if (!p.row_en) btn.classList.add('row-gated');
             if (selected.r === r && selected.c === c) btn.classList.add('selected');
 
             btn.innerHTML = `
@@ -866,7 +1174,33 @@
           grid.appendChild(rowEl);
         }
 
-        // Update Inspector
+        // Render Under-the-Hood Pipeline Telemetry
+        const tel = document.getElementById('pipe-telemetry');
+        const swapActive = pes.some(row => row.some(p => p.swap_in || p.swap_out));
+        tel.innerHTML = `
+          <div class="pipe-item ${fsmState === 'ST_KER' ? 'active' : ''}">
+            <div class="pipe-head"><span>1. input_aligner</span><span class="pipe-tag">${fsmState}</span></div>
+            <div class="pipe-body">ker_words=${kerLoadedWords} · img_rows=${imgLoadedRows}/16 · 2-entry skid</div>
+          </div>
+          <div class="pipe-item ${stalled ? 'stalled' : (fsmState !== 'ST_KER' ? 'active' : '')}">
+            <div class="pipe-head"><span>2. sram_subsystem (2×1KB)</span><span class="pipe-tag">${stalled ? 'skid_vld=1 (HOLD)' : '2-cyc elastic'}</span></div>
+            <div class="pipe-body">Bank0: 16-row img · Bank1: ker(0..63) + psum/ring(64..255)</div>
+          </div>
+          <div class="pipe-item ${shiftingShadow ? 'amber' : (fsmState === 'ST_RUN' ? 'active' : '')}">
+            <div class="pipe-head"><span>3. pixel_serializer</span><span class="pipe-tag">${shiftingShadow ? `w_shift_en=1 (${shiftStep}/8)` : 'row-reuse active'}</span></div>
+            <div class="pipe-body">px_cur_o[r-1]→e[r] · w_shift N→S · row_en_sr[55:0]</div>
+          </div>
+          <div class="pipe-item ${swapActive ? 'amber' : (fsmState === 'ST_RUN' ? 'active' : '')}">
+            <div class="pipe-head"><span>4. systolic_array (64 PEs)</span><span class="pipe-tag">${swapActive ? 'swap_in WAVE' : mode}</span></div>
+            <div class="pipe-body">66 FFs/PE · Stage1 mul + Stage2 add · ${info.tput}</div>
+          </div>
+          <div class="pipe-item ${stalled ? 'stalled' : (outputs.length > 0 ? 'active' : '')}">
+            <div class="pipe-head"><span>5. output_rescaler + packer</span><span class="pipe-tag">${stalled ? 'out_ready=0' : 'AXI4-Stream'}</span></div>
+            <div class="pipe-body">round-half-up + sat(255) · 4×8b pack · ${outputs.length} px emitted</div>
+          </div>
+        `;
+
+        // Update PE Inspector
         const sp = pes[selected.r][selected.c];
         document.getElementById('insp-title').textContent = `PE(${selected.r}, ${selected.c}) Inspector`;
         document.getElementById('insp-status').textContent = `row_en = ${sp.row_en}`;
@@ -874,13 +1208,10 @@
         document.getElementById('insp-px').textContent = `${sp.px_in} → ${sp.px_out}`;
         document.getElementById('insp-prod').textContent = sp.prod_q;
         document.getElementById('insp-psum').textContent = `${sp.psum_in} → ${sp.psum_out}`;
-        document.getElementById('insp-flags').textContent = `${sp.valid_out} / ${sp.swap_out}`;
 
         const wUsed = sp.swap_in ? sp.w_shadow : sp.w_reg;
-        document.getElementById('insp-stage1').textContent =
-          `prod_q <= ${sp.px_in} * ${wUsed} = ${sp.px_in * wUsed}`;
-        document.getElementById('insp-stage2').textContent =
-          `psum_out <= ${sp.psum_in} + ${sp.prod_q} = ${sp.psum_out}`;
+        document.getElementById('insp-stage1').textContent = `prod_q <= ${sp.px_in} * ${wUsed} = ${sp.px_in * wUsed}`;
+        document.getElementById('insp-stage2').textContent = `psum_out <= ${sp.psum_in} + ${sp.prod_q} = ${sp.psum_out}`;
 
         // Update Output Stream
         const outEl = document.getElementById('out-stream');
@@ -907,7 +1238,6 @@
         }
       }
 
-      // Wire controls
       document.getElementById('btn-play').addEventListener('click', togglePlay);
       document.getElementById('btn-step').addEventListener('click', () => {
         if (playing) togglePlay();
@@ -918,11 +1248,19 @@
         initState();
       });
       document.getElementById('btn-shift').addEventListener('click', () => {
-        shiftCyclesRemaining = 8;
+        shiftingShadow = true;
+        shiftStep = 0;
         render();
       });
       document.getElementById('btn-swap').addEventListener('click', () => {
         pendingSwap = true;
+        render();
+      });
+      document.getElementById('btn-stall').addEventListener('click', () => {
+        stalled = !stalled;
+        const btn = document.getElementById('btn-stall');
+        btn.classList.toggle('active', stalled);
+        btn.textContent = stalled ? 'Release out_ready=1' : 'Inject out_ready=0 Stall';
         render();
       });
 
