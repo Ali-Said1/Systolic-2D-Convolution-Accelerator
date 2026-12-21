@@ -1,0 +1,956 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Systolic 2D Convolution Accelerator — Cycle Simulator</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #FAFAFA;
+      --surface: #FFFFFF;
+      --surface-muted: #F4F4F5;
+      --border: #E4E4E7;
+      --border-strong: #D4D4D8;
+      --ink: #18181B;
+      --ink-muted: #71717A;
+      --ink-faint: #A1A1AA;
+      --teal: #0F766E;
+      --teal-soft: #F0FDFA;
+      --teal-border: #99F6E4;
+      --amber: #D97706;
+      --amber-soft: #FFFBEB;
+      --amber-border: #FDE68A;
+      --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+      --sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: var(--sans);
+      background: var(--bg);
+      color: var(--ink);
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .app {
+      max-width: 1320px;
+      margin: 0 auto;
+      padding: 20px 24px 36px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    /* Header */
+    .header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding-bottom: 16px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .title-block h1 {
+      font-size: 18px;
+      font-weight: 600;
+      letter-spacing: -0.015em;
+      color: var(--ink);
+    }
+
+    .title-block p {
+      font-size: 13px;
+      color: var(--ink-muted);
+      margin-top: 2px;
+    }
+
+    /* Mode Selector */
+    .mode-tabs {
+      display: inline-flex;
+      background: var(--surface-muted);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 3px;
+      gap: 2px;
+    }
+
+    .mode-btn {
+      font-family: var(--sans);
+      font-size: 12px;
+      font-weight: 500;
+      padding: 6px 12px;
+      border: none;
+      border-radius: 4px;
+      background: transparent;
+      color: var(--ink-muted);
+      cursor: pointer;
+      transition: background 120ms ease, color 120ms ease;
+    }
+
+    .mode-btn:hover { color: var(--ink); }
+    .mode-btn.active {
+      background: var(--surface);
+      color: var(--ink);
+      box-shadow: 0 1px 2px rgba(0,0,0,0.05);
+    }
+
+    /* Transport Bar */
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 10px 14px;
+    }
+
+    .btn-group {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .btn {
+      font-family: var(--sans);
+      font-size: 12px;
+      font-weight: 500;
+      padding: 6px 12px;
+      border-radius: 5px;
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--ink);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: background 120ms ease, border-color 120ms ease;
+    }
+
+    .btn:hover { background: var(--surface-muted); }
+    .btn:focus-visible, .mode-btn:focus-visible, .pe-cell:focus-visible {
+      outline: 2px solid var(--teal);
+      outline-offset: 2px;
+    }
+
+    .btn-primary {
+      background: var(--teal);
+      border-color: var(--teal);
+      color: #FFFFFF;
+    }
+    .btn-primary:hover { background: #0D655E; }
+
+    .btn-amber {
+      background: var(--amber-soft);
+      border-color: var(--amber-border);
+      color: #92400E;
+    }
+    .btn-amber:hover { background: #FEF3C7; }
+
+    .speed-control {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--ink-muted);
+    }
+
+    .speed-control input[type="range"] {
+      width: 84px;
+      accent-color: var(--teal);
+      cursor: pointer;
+    }
+
+    .cycle-readout {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      font-family: var(--mono);
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .stat-pill {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      background: var(--surface-muted);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+    }
+
+    .stat-pill span.lbl { color: var(--ink-muted); }
+    .stat-pill span.val { font-weight: 600; color: var(--ink); }
+
+    /* Main Grid Layout */
+    .workspace {
+      display: grid;
+      grid-template-columns: 1fr 330px;
+      gap: 16px;
+      align-items: start;
+    }
+
+    @media (max-width: 1020px) {
+      .workspace { grid-template-columns: 1fr; }
+    }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 16px;
+    }
+
+    .panel-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 12px;
+    }
+
+    .panel-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--ink);
+    }
+
+    .panel-sub {
+      font-size: 12px;
+      color: var(--ink-muted);
+    }
+
+    /* Legend */
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 14px;
+      font-size: 11px;
+      color: var(--ink-muted);
+    }
+
+    .legend-item {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .swatch {
+      width: 10px;
+      height: 10px;
+      border-radius: 2px;
+      border: 1px solid var(--border-strong);
+    }
+
+    .swatch.active-psum { background: var(--teal-soft); border-color: var(--teal); }
+    .swatch.swap-token { background: var(--amber-soft); border-color: var(--amber); }
+    .swatch.gated { background: var(--surface-muted); border-color: var(--border); opacity: 0.6; }
+
+    /* 8x8 Array Grid */
+    .array-wrapper {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .col-headers {
+      display: grid;
+      grid-template-columns: 78px repeat(8, 1fr) 44px;
+      gap: 6px;
+      font-family: var(--mono);
+      font-size: 11px;
+      color: var(--ink-muted);
+      text-align: center;
+    }
+
+    .array-row {
+      display: grid;
+      grid-template-columns: 78px repeat(8, 1fr) 44px;
+      gap: 6px;
+      align-items: stretch;
+    }
+
+    .array-row.split-divider {
+      margin-top: 8px;
+      padding-top: 8px;
+      border-top: 1.5px dashed var(--teal);
+      position: relative;
+    }
+
+    .row-meta {
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 2px;
+      padding-right: 4px;
+      font-family: var(--mono);
+      font-size: 11px;
+    }
+
+    .row-label {
+      font-weight: 600;
+      color: var(--ink);
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .icg-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--border-strong);
+      display: inline-block;
+      transition: background 150ms ease;
+    }
+
+    .icg-dot.on { background: var(--teal); }
+
+    .flow-dir {
+      font-size: 10px;
+      color: var(--ink-muted);
+    }
+
+    .row-exit {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-family: var(--mono);
+      font-size: 10px;
+      color: var(--ink-muted);
+      background: var(--surface-muted);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 2px;
+      text-align: center;
+    }
+
+    .row-exit.has-exit {
+      border-color: var(--teal);
+      color: var(--teal);
+      background: var(--teal-soft);
+      font-weight: 600;
+    }
+
+    /* PE Cell */
+    .pe-cell {
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      background: var(--surface);
+      padding: 6px;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      min-height: 62px;
+      font-family: var(--mono);
+      font-variant-numeric: tabular-nums;
+      transition: border-color 120ms ease, background 120ms ease, transform 100ms ease;
+      position: relative;
+      text-align: left;
+    }
+
+    .pe-cell:hover {
+      border-color: var(--ink-muted);
+    }
+
+    .pe-cell.selected {
+      border-color: var(--ink);
+      box-shadow: 0 0 0 1px var(--ink);
+    }
+
+    .pe-cell.row-gated {
+      background: var(--surface-muted);
+      opacity: 0.65;
+    }
+
+    .pe-cell.valid-active {
+      background: var(--teal-soft);
+      border-color: var(--teal-border);
+    }
+
+    .pe-cell.swap-active {
+      background: var(--amber-soft);
+      border-color: var(--amber);
+    }
+
+    .pe-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 10px;
+      color: var(--ink-muted);
+    }
+
+    .pe-coord { font-weight: 500; }
+    .pe-w {
+      color: var(--ink);
+      font-weight: 600;
+    }
+
+    .pe-mid {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--ink);
+      margin: 2px 0;
+    }
+
+    .pe-bot {
+      display: flex;
+      justify-content: space-between;
+      font-size: 9.5px;
+      color: var(--ink-muted);
+    }
+
+    /* Sidebar Inspector */
+    .sidebar {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+
+    .kv-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .kv-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      font-size: 12px;
+      padding-bottom: 6px;
+      border-bottom: 1px solid var(--surface-muted);
+    }
+
+    .kv-row:last-child { border-bottom: none; padding-bottom: 0; }
+
+    .kv-key { color: var(--ink-muted); font-family: var(--mono); font-size: 11.5px; }
+    .kv-val { color: var(--ink); font-family: var(--mono); font-weight: 600; font-variant-numeric: tabular-nums; }
+
+    .stage-box {
+      border: 1px solid var(--border);
+      border-radius: 5px;
+      padding: 10px;
+      margin-top: 10px;
+      background: var(--bg);
+    }
+
+    .stage-label {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--ink-muted);
+      margin-bottom: 4px;
+    }
+
+    .stage-eq {
+      font-family: var(--mono);
+      font-size: 11.5px;
+      color: var(--ink);
+      word-break: break-word;
+    }
+
+    /* Output Stream */
+    .out-stream {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin-top: 8px;
+      min-height: 28px;
+    }
+
+    .out-token {
+      font-family: var(--mono);
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+      padding: 3px 7px;
+      border-radius: 4px;
+      background: var(--teal-soft);
+      border: 1px solid var(--teal-border);
+      color: var(--teal);
+      font-weight: 500;
+    }
+
+    .out-token.port-b {
+      background: var(--amber-soft);
+      border-color: var(--amber-border);
+      color: #92400E;
+    }
+
+    .mode-note {
+      font-size: 12px;
+      color: var(--ink-muted);
+      line-height: 1.55;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      * { transition: none !important; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <div class="title-block">
+        <h1>8×8 Snaked Weight-Stationary Systolic Array Simulator</h1>
+        <p>Interactive cycle-by-cycle model of <code>pe.v</code>, <code>systolic_array.v</code>, and 3-mode tiling</p>
+      </div>
+      <div class="mode-tabs" role="tablist" aria-label="Accelerator Mode">
+        <button class="mode-btn active" data-mode="split" role="tab" aria-selected="true">split_mode (K=3)</button>
+        <button class="mode-btn" data-mode="mid" role="tab" aria-selected="false">mid_mode (K=5)</button>
+        <button class="mode-btn" data-mode="multi" role="tab" aria-selected="false">multi_blk (K=10)</button>
+      </div>
+    </header>
+
+    <div class="toolbar">
+      <div class="btn-group">
+        <button class="btn btn-primary" id="btn-play">Play</button>
+        <button class="btn" id="btn-step">Step (+1)</button>
+        <button class="btn" id="btn-reset">Reset</button>
+        <button class="btn" id="btn-shift">Shift Shadow Weights</button>
+        <button class="btn btn-amber" id="btn-swap">Wave Swap (swap_in)</button>
+      </div>
+
+      <div class="speed-control">
+        <label for="speed-range">Speed</label>
+        <input id="speed-range" type="range" min="1" max="8" value="3" />
+        <span id="speed-label" style="font-family:var(--mono);min-width:34px;">2.0 Hz</span>
+      </div>
+
+      <div class="cycle-readout">
+        <div class="stat-pill"><span class="lbl">Cycle</span><span class="val" id="val-cycle">0</span></div>
+        <div class="stat-pill"><span class="lbl">Phase</span><span class="val" id="val-phase">Compute</span></div>
+        <div class="stat-pill"><span class="lbl">Throughput</span><span class="val" id="val-tput">2 px/cyc</span></div>
+      </div>
+    </div>
+
+    <div class="workspace">
+      <section class="panel">
+        <div class="panel-header">
+          <div>
+            <div class="panel-title">PE Grid (Click any PE to inspect 2-stage pipeline)</div>
+            <div class="panel-sub" id="grid-subtitle">Two independent 4×8 snaked chains: rows 0–3 → Rescaler A, rows 4–7 → Rescaler B</div>
+          </div>
+          <div class="legend">
+            <div class="legend-item"><span class="swatch active-psum"></span>valid_out</div>
+            <div class="legend-item"><span class="swatch swap-token"></span>swap_in</div>
+            <div class="legend-item"><span class="swatch gated"></span>row_en = 0 (ICG)</div>
+          </div>
+        </div>
+
+        <div class="array-wrapper" id="array-grid"></div>
+      </section>
+
+      <aside class="sidebar">
+        <section class="panel">
+          <div class="panel-header">
+            <div class="panel-title" id="insp-title">PE(0, 0) Inspector</div>
+            <div class="panel-sub" id="insp-status">row_en = 1</div>
+          </div>
+          <div class="kv-list">
+            <div class="kv-row"><span class="kv-key">w_reg / w_shadow</span><span class="kv-val" id="insp-weights">0 / 0</span></div>
+            <div class="kv-row"><span class="kv-key">px_in → px_out</span><span class="kv-val" id="insp-px">0 → 0</span></div>
+            <div class="kv-row"><span class="kv-key">prod_q (16-bit)</span><span class="kv-val" id="insp-prod">0</span></div>
+            <div class="kv-row"><span class="kv-key">psum_in → psum_out</span><span class="kv-val" id="insp-psum">0 → 0</span></div>
+            <div class="kv-row"><span class="kv-key">valid_out / swap_out</span><span class="kv-val" id="insp-flags">0 / 0</span></div>
+          </div>
+
+          <div class="stage-box">
+            <div class="stage-label">Stage 1 (Cycle t)</div>
+            <div class="stage-eq" id="insp-stage1">prod_q &lt;= 0 * 0 = 0</div>
+          </div>
+          <div class="stage-box">
+            <div class="stage-label">Stage 2 (Cycle t+1)</div>
+            <div class="stage-eq" id="insp-stage2">psum_out &lt;= 0 + 0 = 0</div>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-header">
+            <div class="panel-title">Rescaler &amp; Packer Output</div>
+            <div class="panel-sub" id="out-count">0 words</div>
+          </div>
+          <p class="mode-note" id="mode-description">
+            In split_mode (K ≤ 4), the snake breaks between row 3 and row 4. Rescaler A and Rescaler B both emit valid pixels simultaneously.
+          </p>
+          <div class="out-stream" id="out-stream"></div>
+        </section>
+      </aside>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const ROWS = 8;
+      const COLS = 8;
+
+      const MODE_INFO = {
+        split: {
+          k: 3,
+          tput: '2 px/cyc',
+          subtitle: 'Two independent 4×8 snaked chains: rows 0–3 → Rescaler A, rows 4–7 → Rescaler B',
+          desc: 'In split_mode (K ≤ 4), the snake breaks between row 3 and row 4. Rescaler A and Rescaler B both emit valid pixels simultaneously.'
+        },
+        mid: {
+          k: 5,
+          tput: '1 px/cyc',
+          subtitle: 'Single 8×8 snaked chain (K² = 25 weights resident): PE(0,0) → PE(7,0) → Rescaler A',
+          desc: 'In mid_mode (5 ≤ K ≤ 8), all kernel weights fit in one 64-PE pass. u_rescaler_b is operand-isolated to 0.'
+        },
+        multi: {
+          k: 10,
+          tput: '1 px/cyc/pass',
+          subtitle: '4-tile sequential pass (2×2 blocks): Pass 0..3 accumulate 24-bit partial sums via SRAM',
+          desc: 'In multi_blk (9 ≤ K ≤ 16), the 10×10 kernel is tiled into four 8×8 passes. Wave-pipelined swap_in loads the next tile with 0 flush cycles.'
+        }
+      };
+
+      let mode = 'split';
+      let cycle = 0;
+      let playing = false;
+      let timerId = null;
+      let hz = 2.0;
+      let selected = { r: 0, c: 0 };
+      let shiftCyclesRemaining = 0;
+      let pendingSwap = false;
+      let passIndex = 0;
+      let outputs = [];
+
+      // 8x8 PE state
+      let pes = [];
+
+      function snakeOrder() {
+        const order = [];
+        for (let r = 0; r < ROWS; r++) {
+          if (r % 2 === 0) {
+            for (let c = 0; c < COLS; c++) order.push({ r, c });
+          } else {
+            for (let c = COLS - 1; c >= 0; c--) order.push({ r, c });
+          }
+        }
+        return order;
+      }
+
+      const SNAKE = snakeOrder();
+
+      function initState() {
+        cycle = 0;
+        shiftCyclesRemaining = 0;
+        pendingSwap = false;
+        passIndex = 0;
+        outputs = [];
+        pes = Array.from({ length: ROWS }, (_, r) =>
+          Array.from({ length: COLS }, (_, c) => {
+            const idx = r * 8 + c;
+            const k = MODE_INFO[mode].k;
+            const activeWeight = (mode === 'split' && r < 4 && (r * 3 + c) < 9)
+              ? ((idx % 5) + 1)
+              : (mode === 'split' && r >= 4 && ((r - 4) * 3 + c) < 9)
+              ? ((idx % 4) + 2)
+              : (idx < k * k ? ((idx % 7) + 1) : 0);
+            return {
+              w_reg: activeWeight,
+              w_shadow: ((activeWeight + 2) % 9) + 1,
+              px_in: 0,
+              px_out: 0,
+              prod_q: 0,
+              psum_in: 0,
+              psum_out: 0,
+              valid_in: 0,
+              valid_out: 0,
+              swap_in: 0,
+              swap_out: 0,
+              row_en: r === 0 || (mode === 'split' && r === 4) ? 1 : 0
+            };
+          })
+        );
+        render();
+      }
+
+      function stepCycle() {
+        cycle += 1;
+
+        // Snapshot previous outputs for synchronous posedge update
+        const prev = pes.map(row => row.map(pe => ({ ...pe })));
+
+        // Determine row clock enables (8-cycle wave offset, or all on during shift)
+        const rowEn = Array.from({ length: ROWS }, (_, r) => {
+          if (mode === 'split') {
+            const localR = r % 4;
+            return cycle >= localR * 2 ? 1 : 0;
+          }
+          return cycle >= r * 2 ? 1 : 0;
+        });
+
+        // Shadow weight shift North -> South
+        const shifting = shiftCyclesRemaining > 0;
+        if (shifting) shiftCyclesRemaining -= 1;
+
+        // Generate incoming pixel stream at East (even rows) or West (odd rows)
+        const pxFeed = (r) => ((cycle * 3 + r * 7 + 11) % 32) + 1;
+
+        // Entry tokens for snake[0] and (in split_mode) snake[32]
+        const injectSwap0 = pendingSwap ? 1 : 0;
+        const injectSwap32 = (pendingSwap && mode === 'split') ? 1 : 0;
+        if (pendingSwap) {
+          pendingSwap = false;
+          passIndex = (passIndex + 1) % 4;
+        }
+
+        // Compute combinational inputs and latch next state
+        for (let i = 0; i < SNAKE.length; i++) {
+          const { r, c } = SNAKE[i];
+          const p = pes[r][c];
+          p.row_en = rowEn[r];
+
+          // Horizontal pixel input (contra-flow)
+          let pxIn = 0;
+          if (r % 2 === 0) {
+            pxIn = (c === COLS - 1) ? pxFeed(r) : prev[r][c + 1].px_out;
+          } else {
+            pxIn = (c === 0) ? pxFeed(r) : prev[r][c - 1].px_out;
+          }
+
+          // Snake psum / valid / swap input
+          let psumIn = 0;
+          let validIn = 0;
+          let swapIn = 0;
+
+          if (i === 0) {
+            psumIn = (mode === 'multi' && passIndex > 0) ? (cycle * 13) % 200 : 0;
+            validIn = 1;
+            swapIn = injectSwap0;
+          } else if (i === 32 && mode === 'split') {
+            psumIn = 0;
+            validIn = 1;
+            swapIn = injectSwap32;
+          } else {
+            const prevCoord = SNAKE[i - 1];
+            const prevPe = prev[prevCoord.r][prevCoord.c];
+            psumIn = prevPe.psum_out;
+            validIn = prevPe.valid_out;
+            swapIn = prevPe.swap_out;
+          }
+
+          // Shadow shift North -> South
+          if (shifting) {
+            p.w_shadow = (r === 0) ? ((cycle + c * 3) % 9) + 1 : prev[r - 1][c].w_shadow;
+          }
+
+          p.px_in = pxIn;
+          p.psum_in = psumIn;
+          p.valid_in = validIn;
+          p.swap_in = swapIn;
+
+          // Stage 1 & Stage 2 update when row_en == 1
+          if (p.row_en) {
+            const wUse = swapIn ? prev[r][c].w_shadow : prev[r][c].w_reg;
+            p.px_out = pxIn;
+            p.prod_q = pxIn * wUse;
+            p.psum_out = psumIn + prev[r][c].prod_q;
+            p.valid_out = validIn;
+            p.swap_out = swapIn;
+            if (swapIn) {
+              p.w_reg = prev[r][c].w_shadow;
+            }
+          }
+        }
+
+        // Capture outputs from exits
+        if (mode === 'split') {
+          if (pes[3][0].valid_out) {
+            outputs.push({ port: 'A', val: Math.min(255, Math.round(pes[3][0].psum_out / 16)) });
+          }
+          if (pes[7][0].valid_out) {
+            outputs.push({ port: 'B', val: Math.min(255, Math.round(pes[7][0].psum_out / 16)) });
+          }
+        } else {
+          if (pes[7][0].valid_out) {
+            outputs.push({ port: 'A', val: Math.min(255, Math.round(pes[7][0].psum_out / 32)) });
+          }
+        }
+        if (outputs.length > 18) outputs = outputs.slice(-18);
+
+        render();
+      }
+
+      function render() {
+        const info = MODE_INFO[mode];
+        document.getElementById('grid-subtitle').textContent = info.subtitle;
+        document.getElementById('mode-description').textContent = info.desc;
+        document.getElementById('val-cycle').textContent = cycle;
+        document.getElementById('val-tput').textContent = info.tput;
+        document.getElementById('val-phase').textContent =
+          shiftCyclesRemaining > 0 ? 'w_shift (' + shiftCyclesRemaining + ')' :
+          pendingSwap ? 'swap_armed' :
+          (mode === 'multi' ? 'Tile ' + passIndex + '/3' : 'Compute');
+
+        const grid = document.getElementById('array-grid');
+        grid.innerHTML = '';
+
+        // Column header
+        const colHdr = document.createElement('div');
+        colHdr.className = 'col-headers';
+        colHdr.innerHTML = '<span>Row / ICG</span>' +
+          Array.from({ length: COLS }, (_, c) => `<span>c${c}</span>`).join('') +
+          '<span>Exit</span>';
+        grid.appendChild(colHdr);
+
+        for (let r = 0; r < ROWS; r++) {
+          const rowEl = document.createElement('div');
+          rowEl.className = 'array-row' + (mode === 'split' && r === 4 ? ' split-divider' : '');
+
+          const meta = document.createElement('div');
+          meta.className = 'row-meta';
+          const isEven = r % 2 === 0;
+          const rowActive = pes[r][0].row_en === 1;
+          meta.innerHTML = `
+            <div class="row-label">
+              <span class="icg-dot ${rowActive ? 'on' : ''}" title="row_clk_en[${r}]"></span>
+              r${r} ${isEven ? '→' : '←'}
+            </div>
+            <div class="flow-dir">px ${isEven ? 'E→W' : 'W→E'}</div>
+          `;
+          rowEl.appendChild(meta);
+
+          for (let c = 0; c < COLS; c++) {
+            const p = pes[r][c];
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'pe-cell';
+            if (!p.row_en) btn.classList.add('row-gated');
+            if (p.valid_out) btn.classList.add('valid-active');
+            if (p.swap_in || p.swap_out) btn.classList.add('swap-active');
+            if (selected.r === r && selected.c === c) btn.classList.add('selected');
+
+            btn.innerHTML = `
+              <div class="pe-top">
+                <span class="pe-coord">${r},${c}</span>
+                <span class="pe-w">w:${p.w_reg}</span>
+              </div>
+              <div class="pe-mid">${p.psum_out}</div>
+              <div class="pe-bot">
+                <span>px:${p.px_out}</span>
+                <span>sh:${p.w_shadow}</span>
+              </div>
+            `;
+            btn.addEventListener('click', () => {
+              selected = { r, c };
+              render();
+            });
+            rowEl.appendChild(btn);
+          }
+
+          const exitEl = document.createElement('div');
+          exitEl.className = 'row-exit';
+          if (mode === 'split' && r === 3) {
+            exitEl.textContent = 'Res A';
+            if (pes[3][0].valid_out) exitEl.classList.add('has-exit');
+          } else if (r === 7) {
+            exitEl.textContent = mode === 'split' ? 'Res B' : 'Res A';
+            if (pes[7][0].valid_out) exitEl.classList.add('has-exit');
+          } else {
+            exitEl.textContent = (r % 2 === 0) ? '↓ c7' : '↓ c0';
+          }
+          rowEl.appendChild(exitEl);
+          grid.appendChild(rowEl);
+        }
+
+        // Update Inspector
+        const sp = pes[selected.r][selected.c];
+        document.getElementById('insp-title').textContent = `PE(${selected.r}, ${selected.c}) Inspector`;
+        document.getElementById('insp-status').textContent = `row_en = ${sp.row_en}`;
+        document.getElementById('insp-weights').textContent = `${sp.w_reg} / ${sp.w_shadow}`;
+        document.getElementById('insp-px').textContent = `${sp.px_in} → ${sp.px_out}`;
+        document.getElementById('insp-prod').textContent = sp.prod_q;
+        document.getElementById('insp-psum').textContent = `${sp.psum_in} → ${sp.psum_out}`;
+        document.getElementById('insp-flags').textContent = `${sp.valid_out} / ${sp.swap_out}`;
+
+        const wUsed = sp.swap_in ? sp.w_shadow : sp.w_reg;
+        document.getElementById('insp-stage1').textContent =
+          `prod_q <= ${sp.px_in} * ${wUsed} = ${sp.px_in * wUsed}`;
+        document.getElementById('insp-stage2').textContent =
+          `psum_out <= ${sp.psum_in} + ${sp.prod_q} = ${sp.psum_out}`;
+
+        // Update Output Stream
+        const outEl = document.getElementById('out-stream');
+        outEl.innerHTML = '';
+        document.getElementById('out-count').textContent = `${outputs.length} px`;
+        outputs.forEach(tok => {
+          const span = document.createElement('span');
+          span.className = 'out-token' + (tok.port === 'B' ? ' port-b' : '');
+          span.textContent = `${tok.port}:${tok.val}`;
+          outEl.appendChild(span);
+        });
+      }
+
+      function togglePlay() {
+        playing = !playing;
+        const btn = document.getElementById('btn-play');
+        if (playing) {
+          btn.textContent = 'Pause';
+          timerId = setInterval(stepCycle, Math.round(1000 / hz));
+        } else {
+          btn.textContent = 'Play';
+          clearInterval(timerId);
+          timerId = null;
+        }
+      }
+
+      // Wire controls
+      document.getElementById('btn-play').addEventListener('click', togglePlay);
+      document.getElementById('btn-step').addEventListener('click', () => {
+        if (playing) togglePlay();
+        stepCycle();
+      });
+      document.getElementById('btn-reset').addEventListener('click', () => {
+        if (playing) togglePlay();
+        initState();
+      });
+      document.getElementById('btn-shift').addEventListener('click', () => {
+        shiftCyclesRemaining = 8;
+        render();
+      });
+      document.getElementById('btn-swap').addEventListener('click', () => {
+        pendingSwap = true;
+        render();
+      });
+
+      document.getElementById('speed-range').addEventListener('input', (e) => {
+        hz = Number(e.target.value) * 0.5 + 0.5;
+        document.getElementById('speed-label').textContent = hz.toFixed(1) + ' Hz';
+        if (playing) {
+          clearInterval(timerId);
+          timerId = setInterval(stepCycle, Math.round(1000 / hz));
+        }
+      });
+
+      document.querySelectorAll('.mode-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          document.querySelectorAll('.mode-btn').forEach(b => {
+            b.classList.remove('active');
+            b.setAttribute('aria-selected', 'false');
+          });
+          btn.classList.add('active');
+          btn.setAttribute('aria-selected', 'true');
+          mode = btn.dataset.mode;
+          if (playing) togglePlay();
+          initState();
+        });
+      });
+
+      initState();
+    })();
+  </script>
+</body>
+</html>
